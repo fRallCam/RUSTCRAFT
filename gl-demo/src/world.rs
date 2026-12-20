@@ -12,10 +12,8 @@ pub(crate) const CHUNK_Z: usize = 16;
 pub(crate) const CHUNK_Y: usize = 312;
 
 // Endless world / view-distance loading: only generate and render chunks around the camera.
-// RENDER_DISTANCE is the render radius in chunks; DATA_RADIUS is one ring larger,
+// The render radius (in chunks) is a setting; a one-chunk data ring beyond it is kept
 // so boundary chunks always have complete data when querying neighbours.
-const RENDER_DISTANCE: i32 = 8;
-const DATA_RADIUS: i32 = RENDER_DISTANCE + 1;
 // Max data chunks to generate / chunk meshes to build per frame, to avoid stutter.
 const LOAD_BUDGET: usize = 8;
 const MESH_BUDGET: usize = 8;
@@ -326,7 +324,9 @@ impl World {
     }
 
     /// Called each frame: load/unload data chunks and meshes based on camera position.
-    pub(crate) fn update(&mut self, gl: &glow::Context, target: Vec3) {
+    pub(crate) fn update(&mut self, gl: &glow::Context, target: Vec3, render_distance: i32) {
+        let render_distance = render_distance.clamp(2, 16);
+        let data_radius = render_distance + 1;
         let center = (
             (target.x.floor() as i32).div_euclid(CHUNK_X as i32),
             (target.z.floor() as i32).div_euclid(CHUNK_Z as i32),
@@ -334,8 +334,8 @@ impl World {
 
         // 1. Drop meshes outside the range (freeing GPU memory) and out-of-range chunk data.
         self.meshes.retain(|&(cx, cz), mesh| {
-            let keep = (cx - center.0).abs() <= RENDER_DISTANCE
-                && (cz - center.1).abs() <= RENDER_DISTANCE;
+            let keep = (cx - center.0).abs() <= render_distance
+                && (cz - center.1).abs() <= render_distance;
             if !keep {
                 unsafe {
                     gl.delete_vertex_array(mesh.vao);
@@ -345,13 +345,13 @@ impl World {
             keep
         });
         self.chunks.retain(|&(cx, cz), _| {
-            (cx - center.0).abs() <= DATA_RADIUS && (cz - center.1).abs() <= DATA_RADIUS
+            (cx - center.0).abs() <= data_radius && (cz - center.1).abs() <= data_radius
         });
 
         // 2. Generate missing chunk data, nearest first, a small batch per frame.
         let mut missing_data = Vec::new();
-        for cz in (center.1 - DATA_RADIUS)..=(center.1 + DATA_RADIUS) {
-            for cx in (center.0 - DATA_RADIUS)..=(center.0 + DATA_RADIUS) {
+        for cz in (center.1 - data_radius)..=(center.1 + data_radius) {
+            for cx in (center.0 - data_radius)..=(center.0 + data_radius) {
                 if !self.chunks.contains_key(&(cx, cz)) {
                     let d = (cx - center.0).pow(2) + (cz - center.1).pow(2);
                     missing_data.push((cx, cz, d));
@@ -366,8 +366,8 @@ impl World {
         // 3. Build missing chunk meshes. All 3x3 neighbour data must exist
         //    so faces at chunk seams are culled correctly.
         let mut missing_mesh = Vec::new();
-        for cz in (center.1 - RENDER_DISTANCE)..=(center.1 + RENDER_DISTANCE) {
-            for cx in (center.0 - RENDER_DISTANCE)..=(center.0 + RENDER_DISTANCE) {
+        for cz in (center.1 - render_distance)..=(center.1 + render_distance) {
+            for cx in (center.0 - render_distance)..=(center.0 + render_distance) {
                 if self.meshes.contains_key(&(cx, cz)) || !self.neighborhood_loaded(cx, cz) {
                     continue;
                 }

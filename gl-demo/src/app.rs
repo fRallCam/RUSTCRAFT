@@ -19,14 +19,22 @@ use crate::player::{
     find_spawn_column, player_collides, raycast_block,
 };
 use crate::renderer::{DrawStats, GlState};
+use crate::settings::Settings;
 use crate::terrain::{column, set_world_seed, world_seed};
 use crate::ui::Ui;
 use crate::world::{AIR, CHUNK_X, CHUNK_Y, CHUNK_Z, block_face_color};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     Resume,
+    OpenSettings,
+    SettingsBack,
     ToggleFly,
     ToggleCull,
+    ToggleFullscreen,
+    CycleFov,
+    CycleRenderDistance,
+    CycleSensitivity,
+    ResetSettings,
     Quit,
 }
 
@@ -37,6 +45,15 @@ const MENU_TITLE_H: f32 = 68.0;
 const MENU_BTN_W: f32 = 300.0;
 const MENU_BTN_H: f32 = 44.0;
 const MENU_BTN_GAP: f32 = 10.0;
+
+/// Geometry of the Settings screen opened from the pause menu (physical pixels).
+const SETTINGS_W: f32 = 484.0;
+const SETTINGS_PAD: f32 = 22.0;
+const SETTINGS_TITLE_H: f32 = 62.0;
+const SETTINGS_BTN_W: f32 = 214.0;
+const SETTINGS_BTN_H: f32 = 38.0;
+const SETTINGS_BTN_GAP: f32 = 12.0;
+const SETTINGS_FOOTER_H: f32 = 30.0;
 
 pub(crate) struct App {
     window: Option<Window>,
@@ -82,6 +99,10 @@ pub(crate) struct App {
     mouse: (f32, f32),
     /// F11 fullscreen state.
     fullscreen: bool,
+    /// Field of view, render distance and mouse sensitivity changed from the Settings screen.
+    settings: Settings,
+    /// Whether the Settings screen (opened from the pause menu) is showing.
+    settings_open: bool,
 }
 
 impl App {
@@ -114,6 +135,8 @@ impl App {
             hotbar: 0,
             mouse: (-1.0, -1.0),
             fullscreen: false,
+            settings: Settings::default(),
+            settings_open: false,
         }
     }
 
@@ -244,7 +267,11 @@ impl App {
         }
 
         if self.paused {
-            self.build_pause_menu(&mut ui, wf, hf);
+            if self.settings_open {
+                self.build_settings_screen(&mut ui, wf, hf);
+            } else {
+                self.build_pause_menu(&mut ui, wf, hf);
+            }
             return ui;
         }
 
@@ -372,7 +399,7 @@ impl App {
             ("F3", "DEBUG OVERLAY"),
             ("F11", "FULLSCREEN"),
             ("TAB", "CLOSE THIS HELP"),
-            ("ESC", "PAUSE MENU"),
+            ("ESC", "PAUSE MENU / SETTINGS"),
         ];
         let panel_w = 480.0f32;
         let pad = 18.0f32;
@@ -397,9 +424,14 @@ impl App {
         }
     }
 
+    /// Whether the last known mouse position is inside a rectangle.
+    fn pointer_over(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+        self.mouse.0 >= x && self.mouse.0 <= x + w && self.mouse.1 >= y && self.mouse.1 <= y + h
+    }
+
     /// Screen position (x, y, w, h) of the Esc pause menu panel.
     fn menu_layout(&self, w: f32, h: f32) -> (f32, f32, f32, f32) {
-        let count = 4.0f32;
+        let count = 3.0f32;
         let hgt = MENU_TITLE_H + count * MENU_BTN_H + (count - 1.0) * MENU_BTN_GAP + MENU_PAD;
         (
             ((w - MENU_W) * 0.5).floor(),
@@ -409,20 +441,13 @@ impl App {
         )
     }
 
-    /// The 4 buttons of the pause menu: (action, x, y, w, h, label).
+    /// The 3 buttons of the pause menu: (action, x, y, w, h, label).
     fn menu_buttons(&self, w: f32, h: f32) -> Vec<(MenuAction, f32, f32, f32, f32, String)> {
         let (px, py, _, _) = self.menu_layout(w, h);
         let bx = px + (MENU_W - MENU_BTN_W) * 0.5;
         let labels = [
             (MenuAction::Resume, "RESUME".to_string()),
-            (
-                MenuAction::ToggleFly,
-                format!("FLY MODE: {}", if self.fly { "ON" } else { "OFF" }),
-            ),
-            (
-                MenuAction::ToggleCull,
-                format!("CULL: {}", if self.cull { "ON" } else { "OFF" }),
-            ),
+            (MenuAction::OpenSettings, "SETTINGS".to_string()),
             (MenuAction::Quit, "QUIT GAME".to_string()),
         ];
         labels
@@ -435,7 +460,66 @@ impl App {
             .collect()
     }
 
-    /// Pause menu: translucent backdrop + panel + clickable buttons (highlighted on hover).
+    /// Geometry of the Settings screen panel.
+    fn settings_layout(&self, w: f32, h: f32) -> (f32, f32, f32, f32) {
+        let rows = 4.0f32;
+        let hgt = SETTINGS_TITLE_H
+            + rows * SETTINGS_BTN_H
+            + (rows - 1.0) * SETTINGS_BTN_GAP
+            + SETTINGS_FOOTER_H;
+        (
+            ((w - SETTINGS_W) * 0.5).floor(),
+            ((h - hgt) * 0.5).floor(),
+            SETTINGS_W,
+            hgt,
+        )
+    }
+
+    /// The 8 buttons of the Settings screen, two per row: (action, x, y, w, h, label).
+    fn settings_buttons(&self, w: f32, h: f32) -> Vec<(MenuAction, f32, f32, f32, f32, String)> {
+        let (px, py, _, _) = self.settings_layout(w, h);
+        let labels: [(MenuAction, String); 8] = [
+            (
+                MenuAction::CycleFov,
+                format!("FOV: {:.0}", self.settings.fov_degrees()),
+            ),
+            (
+                MenuAction::CycleRenderDistance,
+                format!("RENDER DISTANCE: {}", self.settings.render_distance()),
+            ),
+            (
+                MenuAction::CycleSensitivity,
+                format!("SENSITIVITY: {:.0}%", self.settings.sensitivity() * 100.0),
+            ),
+            (
+                MenuAction::ToggleFullscreen,
+                format!("FULLSCREEN: {}", if self.fullscreen { "ON" } else { "OFF" }),
+            ),
+            (
+                MenuAction::ToggleFly,
+                format!("FLY MODE: {}", if self.fly { "ON" } else { "OFF" }),
+            ),
+            (
+                MenuAction::ToggleCull,
+                format!("FRUSTUM CULLING: {}", if self.cull { "ON" } else { "OFF" }),
+            ),
+            (MenuAction::ResetSettings, "RESET DEFAULTS".to_string()),
+            (MenuAction::SettingsBack, "BACK".to_string()),
+        ];
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, (action, label))| {
+                let col = i % 2;
+                let row = i / 2;
+                let bx = px + SETTINGS_PAD + col as f32 * (SETTINGS_BTN_W + SETTINGS_BTN_GAP);
+                let by = py + SETTINGS_TITLE_H + row as f32 * (SETTINGS_BTN_H + SETTINGS_BTN_GAP);
+                (action, bx, by, SETTINGS_BTN_W, SETTINGS_BTN_H, label)
+            })
+            .collect()
+    }
+
+    /// Pause menu: translucent backdrop + panel + clickable gray block buttons (highlighted on hover).
     fn build_pause_menu(&self, ui: &mut Ui, w: f32, h: f32) {
         ui.rect(0.0, 0.0, w, h, [0.01, 0.015, 0.03, 0.55]);
         let (px, py, pw, ph) = self.menu_layout(w, h);
@@ -449,22 +533,8 @@ impl App {
             "GAME PAUSED",
         );
         for (_, bx, by, bw, bh, label) in self.menu_buttons(w, h) {
-            let hover = self.mouse.0 >= bx
-                && self.mouse.0 <= bx + bw
-                && self.mouse.1 >= by
-                && self.mouse.1 <= by + bh;
-            let bg = if hover {
-                [0.22, 0.42, 0.27, 0.98]
-            } else {
-                [0.16, 0.19, 0.24, 0.96]
-            };
-            let border = if hover {
-                [0.85, 1.0, 0.85, 0.95]
-            } else {
-                [0.42, 0.47, 0.54, 0.9]
-            };
-            ui.rect(bx, by, bw, bh, bg);
-            ui.frame(bx, by, bw, bh, 2.0, border);
+            let hover = self.pointer_over(bx, by, bw, bh);
+            ui.block_button(bx, by, bw, bh, hover);
             let ty = by + (bh - 7.0 * 1.7) * 0.5;
             ui.text_centered(bx + bw * 0.5, ty, 1.7, [0.98, 0.98, 0.98, 1.0], &label);
         }
@@ -477,33 +547,98 @@ impl App {
         );
     }
 
+    /// Settings screen: a two-column grid of gray buttons that cycle or toggle game options.
+    fn build_settings_screen(&self, ui: &mut Ui, w: f32, h: f32) {
+        ui.rect(0.0, 0.0, w, h, [0.01, 0.015, 0.03, 0.55]);
+        let (px, py, pw, ph) = self.settings_layout(w, h);
+        ui.rect(px, py, pw, ph, [0.10, 0.105, 0.115, 0.95]);
+        ui.frame(px, py, pw, ph, 2.0, [0.66, 0.68, 0.72, 0.9]);
+        ui.text_centered(
+            px + pw * 0.5,
+            py + 16.0,
+            2.4,
+            [0.98, 0.95, 0.85, 1.0],
+            "SETTINGS",
+        );
+        for (_, bx, by, bw, bh, label) in self.settings_buttons(w, h) {
+            let hover = self.pointer_over(bx, by, bw, bh);
+            ui.block_button(bx, by, bw, bh, hover);
+            let ty = by + (bh - 7.0 * 1.4) * 0.5;
+            ui.text_centered(bx + bw * 0.5, ty, 1.4, [0.99, 0.99, 0.99, 1.0], &label);
+        }
+        ui.text_centered(
+            px + pw * 0.5,
+            py + ph - 21.0,
+            1.0,
+            [0.80, 0.82, 0.85, 0.95],
+            "CLICK A VALUE TO CYCLE IT   ESC: BACK",
+        );
+    }
+
     /// Which menu button the mouse is currently hovering / clicking.
     fn menu_action_at(&self) -> Option<MenuAction> {
         let (w, h) = self.screen_size();
         let (wf, hf) = (w as f32, h as f32);
-        self.menu_buttons(wf, hf)
-            .into_iter()
-            .find_map(|(action, x, y, bw, bh, _)| {
-                if self.mouse.0 >= x
-                    && self.mouse.0 <= x + bw
-                    && self.mouse.1 >= y
-                    && self.mouse.1 <= y + bh
-                {
-                    Some(action)
-                } else {
-                    None
-                }
-            })
+        let buttons = if self.settings_open {
+            self.settings_buttons(wf, hf)
+        } else {
+            self.menu_buttons(wf, hf)
+        };
+        buttons.into_iter().find_map(|(action, x, y, bw, bh, _)| {
+            if self.pointer_over(x, y, bw, bh) {
+                Some(action)
+            } else {
+                None
+            }
+        })
     }
 
     /// Run the action of the pause-menu button that was clicked.
     fn run_menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
         match action {
             MenuAction::Resume => self.close_menu(),
+            MenuAction::OpenSettings => {
+                self.settings_open = true;
+                println!("Settings screen opened");
+            }
+            MenuAction::SettingsBack => {
+                self.settings_open = false;
+                println!("Settings screen closed");
+            }
             MenuAction::ToggleFly => self.toggle_fly(),
             MenuAction::ToggleCull => {
                 self.cull = !self.cull;
                 println!("Frustum culling: {}", if self.cull { "on" } else { "off" });
+            }
+            MenuAction::ToggleFullscreen => self.toggle_fullscreen(),
+            MenuAction::CycleFov => {
+                self.settings.cycle_fov();
+                println!("Setting: FOV {:.0}", self.settings.fov_degrees());
+            }
+            MenuAction::CycleRenderDistance => {
+                self.settings.cycle_render_distance();
+                println!(
+                    "Setting: render distance {}",
+                    self.settings.render_distance()
+                );
+            }
+            MenuAction::CycleSensitivity => {
+                self.settings.cycle_sensitivity();
+                println!(
+                    "Setting: sensitivity {:.0}%",
+                    self.settings.sensitivity() * 100.0
+                );
+            }
+            MenuAction::ResetSettings => {
+                self.settings.reset();
+                self.cull = true;
+                self.fly = false;
+                self.velocity_y = 0.0;
+                self.on_ground = false;
+                if self.fullscreen {
+                    self.toggle_fullscreen();
+                }
+                println!("Settings reset to defaults");
             }
             MenuAction::Quit => {
                 self.release_cursor();
@@ -518,6 +653,7 @@ impl App {
         self.keys.clear();
         self.left_pressed = false;
         self.show_help = false;
+        self.settings_open = false;
         self.mouse = (-1.0, -1.0);
         self.release_cursor();
         println!("Pause menu opened");
@@ -529,6 +665,7 @@ impl App {
             return;
         }
         self.paused = false;
+        self.settings_open = false;
         self.grab_cursor();
     }
 
@@ -740,8 +877,9 @@ impl App {
 
     /// Relative mouse movement -> look around.
     fn look(&mut self, dx: f32, dy: f32) {
-        self.camera.yaw -= dx * MOUSE_SENSITIVITY;
-        self.camera.pitch = (self.camera.pitch + dy * MOUSE_SENSITIVITY).clamp(-1.55, 1.55);
+        let sensitivity = MOUSE_SENSITIVITY * self.settings.sensitivity();
+        self.camera.yaw -= dx * sensitivity;
+        self.camera.pitch = (self.camera.pitch + dy * sensitivity).clamp(-1.55, 1.55);
     }
 
     /// Grab the mouse into the window (for first person); on failure fall back to holding the left button and dragging.
@@ -847,7 +985,12 @@ impl ApplicationHandler for App {
                         // Esc: close the menu when paused, open it while in game (in benchmark the upper branch exits directly).
                         if code == KeyCode::Escape {
                             if self.paused {
-                                self.close_menu();
+                                if self.settings_open {
+                                    self.settings_open = false;
+                                    println!("Settings screen closed");
+                                } else {
+                                    self.close_menu();
+                                }
                             } else {
                                 self.open_menu();
                             }
@@ -950,9 +1093,11 @@ impl ApplicationHandler for App {
 
                 let pos = self.camera.position;
                 let mut stats = DrawStats::default();
+                let fov = self.settings.fov_degrees();
+                let render_distance = self.settings.render_distance();
                 if let Some(state) = &mut self.state {
-                    state.world.update(&state.gl, pos);
-                    stats = state.render_world(&self.camera, self.cull);
+                    state.world.update(&state.gl, pos, render_distance);
+                    stats = state.render_world(&self.camera, self.cull, fov, render_distance);
                 }
                 self.last_stats = stats;
 

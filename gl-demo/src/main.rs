@@ -3,6 +3,7 @@ mod args;
 mod bench;
 mod player;
 mod renderer;
+mod settings;
 mod terrain;
 mod ui;
 mod world;

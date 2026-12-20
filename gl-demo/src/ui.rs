@@ -307,6 +307,47 @@ impl Ui {
         );
     }
 
+    /// Classic raised gray button: dark outline, light top/left bevel and a dark bottom/right bevel.
+    /// Hovering brightens the face and turns the outline white.
+    pub(crate) fn block_button(&mut self, x: f32, y: f32, w: f32, h: f32, hover: bool) {
+        let border = if hover {
+            [0.97, 0.97, 0.97, 0.98]
+        } else {
+            [0.035, 0.035, 0.045, 0.98]
+        };
+        let face = if hover {
+            [0.58, 0.58, 0.59, 1.0]
+        } else {
+            [0.47, 0.47, 0.48, 1.0]
+        };
+        let highlight = if hover {
+            [0.80, 0.80, 0.81, 1.0]
+        } else {
+            [0.72, 0.72, 0.73, 1.0]
+        };
+        let shadow = [0.27, 0.27, 0.28, 1.0];
+        let edge = 2.0;
+        let bevel = 2.0;
+        self.rect(x, y, w, h, border);
+        self.rect(x + edge, y + edge, w - edge * 2.0, h - edge * 2.0, face);
+        self.rect(x + edge, y + edge, w - edge * 2.0, bevel, highlight);
+        self.rect(x + edge, y + edge, bevel, h - edge * 2.0, highlight);
+        self.rect(
+            x + edge,
+            y + h - edge - bevel,
+            w - edge * 2.0,
+            bevel,
+            shadow,
+        );
+        self.rect(
+            x + w - edge - bevel,
+            y + edge,
+            bevel,
+            h - edge * 2.0,
+            shadow,
+        );
+    }
+
     pub(crate) fn text_width(text: &str, scale: f32) -> f32 {
         text.chars().count() as f32 * HUD_CELL_W as f32 * scale
     }

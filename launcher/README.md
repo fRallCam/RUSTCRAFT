@@ -16,6 +16,8 @@ The UI lets you set:
 - Frustum culling: on / off (same as `--no-cull`)
 - Mode: Play / Benchmark (with a duration in seconds, same as `--bench N`)
 
+In game, press Esc to open the pause menu: Resume, Settings, or Quit Game. The Settings screen has clickable gray block buttons for field of view, render distance, mouse sensitivity, fullscreen, fly mode, frustum culling and reset defaults.
+
 After clicking "Launch Game":
 - Play mode: the game runs independently; closing the launcher does not stop it, and the game log is not shown here.
 - Benchmark mode: game output is streamed live into the log box at the bottom of the page; the game exits automatically and prints the results.

@@ -195,17 +195,30 @@ impl GlState {
     }
 
     /// Clear the screen and draw the whole world. When cull is true, frustum-cull to submit only visible chunks.
-    pub(crate) fn render_world(&self, camera: &Camera, cull: bool) -> DrawStats {
+    pub(crate) fn render_world(
+        &self,
+        camera: &Camera,
+        cull: bool,
+        fov_degrees: f32,
+        render_distance: i32,
+    ) -> DrawStats {
         let eye = camera.eye();
         let aspect = self.width as f32 / self.height.max(1) as f32;
-        // First person uses a 70 degree vertical FOV; a small near plane avoids clipping when close to blocks.
-        let proj = perspective(70f32.to_radians(), aspect, 0.05, 8000.0);
+        // The vertical FOV is a setting; a small near plane avoids clipping when close to blocks.
+        let proj = perspective(
+            fov_degrees.clamp(30.0, 120.0).to_radians(),
+            aspect,
+            0.05,
+            8000.0,
+        );
         let view = look_at_mat4(eye, eye + camera.forward(), Vec3::Y);
         let view_proj = proj * view;
         let planes = frustum_planes(&view_proj);
 
-        // First-person view distance is fixed, so the fog range is fixed too.
-        let scale = 1.0;
+        // Push the fog edge out to the configured render distance so far chunks fade into the sky.
+        let edge = render_distance.clamp(2, 16) as f32 * CHUNK_X as f32;
+        let fog_end = (edge - 2.0).max(1.0);
+        let fog_start = fog_end * 0.73;
 
         let mut stats = DrawStats {
             visible: 0,
@@ -223,7 +236,7 @@ impl GlState {
                 &view_proj.to_cols_array(),
             );
             gl.uniform_3_f32(self.u_camera_pos.as_ref(), eye.x, eye.y, eye.z);
-            gl.uniform_2_f32(self.u_fog.as_ref(), 92.0 * scale, 126.0 * scale);
+            gl.uniform_2_f32(self.u_fog.as_ref(), fog_start, fog_end);
             for (&(cx, cz), mesh) in self.world.meshes.iter() {
                 if cull {
                     // A chunk is a tall column from y=0 to y=CHUNK_Y
