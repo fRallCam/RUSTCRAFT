@@ -4,5 +4,8 @@ gl-demo/target/
 # Node dependencies
 launcher/node_modules/
 
+# Release staging
+/dist/
+
 # Logs
 *.log
