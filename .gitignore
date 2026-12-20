@@ -1,0 +1,8 @@
+# Build output
+gl-demo/target/
+
+# Node dependencies
+launcher/node_modules/
+
+# Logs
+*.log

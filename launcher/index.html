@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+ <title>RUSTCRAFT Launcher</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: radial-gradient(1200px 600px at 50% -10%, #25313a 0%, #15171c 55%, #101216 100%);
+    color: #e6edf3;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 14px;
+    user-select: none;
+  }
+  .wrap { padding: 22px 24px 18px; display: flex; flex-direction: column; gap: 16px; min-height: 100%; }
+  header { display: flex; align-items: baseline; gap: 10px; }
+  h1 {
+    margin: 0; font-size: 26px; letter-spacing: 2px;
+    color: #8ee06a; text-shadow: 0 0 18px rgba(142, 224, 106, .35);
+    font-family: Consolas, monospace;
+  }
+  .sub { color: #8b98a5; font-size: 12px; }
+  .card {
+    background: rgba(255, 255, 255, .045);
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 10px;
+    padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .label { width: 112px; color: #aab6c2; font-size: 13px; flex: none; }
+  .hint { color: #6f7c89; font-size: 12px; }
+  input[type="number"] {
+    width: 118px; padding: 7px 9px; border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, .16);
+    background: #0d0f13; color: #e6edf3; font-family: Consolas, monospace; font-size: 14px;
+    outline: none;
+  }
+  input[type="number"]:focus { border-color: #6fbf4f; box-shadow: 0 0 0 3px rgba(111, 191, 79, .18); }
+  input[type="number"]:disabled { opacity: .35; }
+  label.opt { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; padding: 5px 10px; border-radius: 7px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.03); }
+  label.opt:hover { background: rgba(255,255,255,.07); }
+  label.opt input { accent-color: #6fbf4f; }
+  button {
+    font-family: inherit; font-size: 13px; color: #e6edf3; cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, .16); background: rgba(255,255,255,.06);
+    padding: 7px 12px; border-radius: 7px;
+  }
+  button:hover { background: rgba(255,255,255,.12); }
+  button:active { transform: translateY(1px); }
+  #launchBtn {
+    margin-top: 2px; padding: 14px; font-size: 16px; letter-spacing: 3px; font-weight: 600;
+    color: #10210b; border: none; border-radius: 9px;
+    background: linear-gradient(180deg, #9ce873 0%, #63b83f 100%);
+    box-shadow: 0 6px 20px rgba(99, 184, 63, .28), inset 0 1px 0 rgba(255,255,255,.5);
+  }
+  #launchBtn:hover { filter: brightness(1.06); }
+  #launchBtn:disabled { filter: grayscale(.7) brightness(.7); cursor: not-allowed; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  #status { font-size: 13px; color: #9fb3c8; min-height: 18px; }
+  #status.ok { color: #8ee06a; }
+  #status.err { color: #ff8a80; }
+  .logBox {
+    flex: 1; min-height: 132px; max-height: 220px; overflow: auto;
+    background: #0b0d10; border: 1px solid rgba(255,255,255,.09); border-radius: 8px;
+    padding: 10px 12px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px;
+    line-height: 1.55; color: #b9c7d3; white-space: pre-wrap; word-break: break-all;
+  }
+  .logBox .dim { color: #64727f; }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12px; color: #8b98a5; }
+  .keys b { color: #d7e3ee; font-family: Consolas, monospace; font-weight: 600; }
+  footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: #64727f; font-size: 11px; font-family: Consolas, monospace; }
+  #exePath { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>RUSTCRAFT</h1>
+    <span class="sub">Rust + OpenGL Endless Block World - Launcher</span>
+  </header>
+
+  <div class="card">
+    <div class="row">
+      <span class="label">World Seed</span>
+      <label class="opt"><input type="radio" name="seedMode" value="random" checked> Random</label>
+      <label class="opt"><input type="radio" name="seedMode" value="fixed"> Fixed</label>
+      <input type="number" id="seed" value="12345" min="0" max="4294967295" disabled>
+      <button id="diceBtn" title="Roll a random seed">Roll</button>
+    </div>
+    <div class="row">
+      <span class="label">Frustum Culling</span>
+      <label class="opt"><input type="checkbox" id="cull" checked> Enabled (press C in game to toggle)</label>
+    </div>
+    <div class="row">
+      <span class="label">Mode</span>
+      <label class="opt"><input type="radio" name="mode" value="play" checked> Play</label>
+      <label class="opt"><input type="radio" name="mode" value="bench"> Benchmark</label>
+      <input type="number" id="benchSeconds" value="8" min="1" max="120" disabled>
+      <span class="hint">sec</span>
+    </div>
+  </div>
+
+  <div class="btns">
+    <button id="launchBtn">Launch Game</button>
+    <button id="stopBtn" disabled>Stop Process</button>
+    <button id="quitBtn">Quit Launcher</button>
+  </div>
+
+  <div id="status">Ready</div>
+
+  <div class="logBox" id="log"><span class="dim">gl-demo output will appear here (benchmark results included)</span></div>
+
+  <div class="card">
+    <div class="label" style="width:auto;color:#d7e3ee">In-game Controls</div>
+    <div class="keys">
+      <b>Mouse</b><span>Look around (click the window to lock the cursor)</span>
+      <b>W A S D</b><span>Walk (horizontally in the direction you are looking)</span>
+      <b>Space</b><span>Jump (fly up while flying)</span>
+      <b>Shift</b><span>Sprint (fly down while flying)</span>
+      <b>F</b><span>Toggle walk / fly</span>
+      <b>1-7 / Wheel</b><span>Select hotbar block</span>
+      <b>Left / Right / Middle Click</b><span>Break block / place block / pick block</span>
+      <b>F3</b><span>Debug overlay</span>
+      <b>F1</b><span>Hide / show HUD</span>
+      <b>Tab</b><span>Controls help panel</span>
+      <b>F11</b><span>Toggle fullscreen</span>
+      <b>C</b><span>Toggle frustum culling</span>
+      <b>R</b><span>New random seed, regenerate world</span>
+      <b>Esc</b><span>Pause menu (clickable buttons)</span>
+    </div>
+  </div>
+
+  <footer>
+    <span id="exePath">Detecting...</span>
+    <span id="pidInfo"></span>
+  </footer>
+</div>
+
+<script>
+  const { ipcRenderer } = require('electron');
+
+  const $ = (id) => document.getElementById(id);
+  const logBox = $('log');
+  const statusEl = $('status');
+  const launchBtn = $('launchBtn');
+  const stopBtn = $('stopBtn');
+  let running = false;
+  let logLines = 0;
+
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = cls || '';
+  }
+
+  function appendLog(line) {
+    if (logLines === 0) logBox.innerHTML = '';
+    logLines++;
+    const div = document.createElement('div');
+    div.textContent = line;
+    logBox.appendChild(div);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function seedMode() {
+    return document.querySelector('input[name="seedMode"]:checked').value;
+  }
+  function mode() {
+    return document.querySelector('input[name="mode"]:checked').value;
+  }
+
+  document.querySelectorAll('input[name="seedMode"]').forEach((el) => {
+    el.addEventListener('change', () => { $('seed').disabled = seedMode() !== 'fixed'; });
+  });
+  document.querySelectorAll('input[name="mode"]').forEach((el) => {
+    el.addEventListener('change', () => { $('benchSeconds').disabled = mode() !== 'bench'; });
+  });
+
+  $('diceBtn').addEventListener('click', () => {
+    const n = Math.floor(Math.random() * 4294967295);
+    document.querySelector('input[name="seedMode"][value="fixed"]').checked = true;
+    $('seed').disabled = false;
+    $('seed').value = n;
+    setStatus('Rolled seed ' + n);
+  });
+
+  launchBtn.addEventListener('click', async () => {
+    const opts = {
+      seedMode: seedMode(),
+      seed: Number($('seed').value),
+      cull: $('cull').checked,
+      mode: mode(),
+      benchSeconds: Number($('benchSeconds').value) || 8,
+    };
+    launchBtn.disabled = true;
+    setStatus('Launching...');
+    const res = await ipcRenderer.invoke('launch', opts);
+    if (!res.ok) {
+      setStatus('Launch failed: ' + res.error, 'err');
+      appendLog('Launch failed: ' + res.error);
+      launchBtn.disabled = false;
+      return;
+    }
+    running = true;
+    stopBtn.disabled = false;
+    setStatus('Started (PID ' + res.pid + ')  args: ' + (res.args.join(' ') || '(none)'), 'ok');
+    appendLog('$ ' + res.exe + ' ' + res.args.join(' '));
+    $('pidInfo').textContent = 'PID ' + res.pid;
+  });
+
+  stopBtn.addEventListener('click', async () => {
+    const res = await ipcRenderer.invoke('stop');
+    appendLog(res.stopped ? 'Stop requested' : 'No process is running');
+    stopBtn.disabled = true;
+    launchBtn.disabled = false;
+    running = false;
+    setStatus('Stopped');
+  });
+
+  $('quitBtn').addEventListener('click', () => ipcRenderer.invoke('quit'));
+
+  ipcRenderer.on('log', (_e, line) => {
+    // Empty lines are already filtered out in the main process
+    appendLog(line);
+  });
+
+  ipcRenderer.on('event', (_e, ev) => {
+    if (ev.type === 'started') {
+      appendLog('--- Process started, PID ' + ev.pid + ' ---');
+      appendLog(ev.detached
+        ? 'Play mode: runs independently; closing the launcher does not stop the game, and its log is not shown here'
+        : 'Benchmark mode: output is streamed live below; it exits automatically and prints the results');
+    } else if (ev.type === 'exit') {
+      appendLog('--- Process exited, exit code ' + ev.code + ' ---');
+      running = false;
+      launchBtn.disabled = false;
+      stopBtn.disabled = true;
+      $('pidInfo').textContent = '';
+      if (statusEl.textContent.startsWith('Started')) setStatus('Game exited (exit code ' + ev.code + ')');
+    }
+  });
+
+  (async () => {
+    const info = await ipcRenderer.invoke('info');
+    if (info.exists) {
+      $('exePath').textContent = info.exe + (info.debug ? '  [debug]' : '  [release]');
+      $('exePath').title = info.exe;
+    } else {
+      $('exePath').textContent = 'gl-demo.exe not found - run cargo build --release in gl-demo first';
+      setStatus('Game executable not found', 'err');
+    }
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+# RUSTCRAFT Launcher (Electron + HTML)
+
+A launcher that lives outside the game itself: configure options in an HTML UI, then let Node.js (the Electron main process) spawn `gl-demo.exe`.
+
+## Usage
+
+Double-click `start-launcher.cmd` (it clears the environment variable that could make Electron run in Node mode).
+You can also run it from the command line:
+
+    cd D:/RUSTCRAFT/launcher
+    npm start
+
+The UI lets you set:
+
+- World seed: random, or fixed to a number
+- Frustum culling: on / off (same as `--no-cull`)
+- Mode: Play / Benchmark (with a duration in seconds, same as `--bench N`)
+
+After clicking "Launch Game":
+- Play mode: the game runs independently; closing the launcher does not stop it, and the game log is not shown here.
+- Benchmark mode: game output is streamed live into the log box at the bottom of the page; the game exits automatically and prints the results.
+
+## Prerequisites
+
+Build the game first (release):
+
+    cd D:/RUSTCRAFT/gl-demo
+    cargo build --release
+
+The launcher looks for `../gl-demo/target/release/gl-demo.exe` and falls back to the debug build if it is missing.
+
+## Files
+
+- `main.js`: Electron main process that handles the window, IPC, and spawning the game
+- `index.html`: UI and interaction logic (inline CSS/JS, no framework)
+- `start-launcher.cmd`: double-click entry point
+- `package.json`: the only dependency is electron (devDependency)

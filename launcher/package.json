@@ -1,0 +1,12 @@
+{
+  "name": "rustcraft-launcher",
+  "version": "0.1.0",
+  "description": "RUSTCRAFT launcher: configure seed, culling and benchmark with Electron + HTML, then launch gl-demo",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}
