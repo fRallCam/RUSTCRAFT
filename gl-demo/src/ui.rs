@@ -2,6 +2,7 @@ use std::error::Error;
 
 use glow::HasContext;
 
+use crate::inventory::{BLOCK_ICONS, decode_block_icon};
 use crate::renderer::compile_shader;
 
 // ---- In-window HUD text rendering: a built-in 5x7 bitmap font; draw text last, on top of the scene ----
@@ -32,11 +33,11 @@ uniform sampler2D u_font;
 out vec4 frag_color;
 
 void main() {
-    float a = texture(u_font, v_uv).a;
-    if (a < 0.5) {
+    vec4 texel = texture(u_font, v_uv);
+    if (texel.a < 0.08) {
         discard;
     }
-    frag_color = v_color;
+    frag_color = v_color * texel;
 }
 "#;
 
@@ -97,8 +98,13 @@ const HUD_CELL_W: usize = 6;
 const HUD_CELL_H: usize = 8;
 const HUD_ATLAS_COLS: usize = 8;
 const HUD_ATLAS_ROWS: usize = 6;
-const HUD_ATLAS_W: usize = HUD_ATLAS_COLS * HUD_CELL_W;
-const HUD_ATLAS_H: usize = HUD_ATLAS_ROWS * HUD_CELL_H;
+const HUD_ATLAS_W: usize = 128;
+const HUD_ATLAS_H: usize = 96;
+
+/// Embedded block icons are 16x16 cells packed into the bottom part of the HUD atlas.
+const HUD_ICON_SIZE: usize = 16;
+const HUD_ICON_COLS: usize = 8;
+const HUD_ICON_Y: usize = HUD_ATLAS_ROWS * HUD_CELL_H;
 
 /// An all-white cell in the atlas (index 44; the character table only uses the first 44) serves solid GUI rectangles as the "white pixel".
 const HUD_WHITE_CELL: usize = 44;
@@ -142,6 +148,21 @@ pub(crate) fn create_hud(gl: &glow::Context) -> Result<Hud, Box<dyn Error>> {
         for x in 0..HUD_CELL_W {
             let offset = ((white_y + y) * HUD_ATLAS_W + white_x + x) * 4;
             pixels[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+
+    // Pack the embedded 16x16 block textures below the font rows; GUI slots sample them directly.
+    let icon_capacity = HUD_ICON_COLS * ((HUD_ATLAS_H - HUD_ICON_Y) / HUD_ICON_SIZE);
+    assert!(BLOCK_ICONS.len() <= icon_capacity);
+    for (index, icon) in BLOCK_ICONS.iter().enumerate() {
+        let rgba = decode_block_icon(icon)?;
+        let icon_x = (index % HUD_ICON_COLS) * HUD_ICON_SIZE;
+        let icon_y = HUD_ICON_Y + (index / HUD_ICON_COLS) * HUD_ICON_SIZE;
+        for y in 0..HUD_ICON_SIZE {
+            let dst = ((icon_y + y) * HUD_ATLAS_W + icon_x) * 4;
+            let src = y * HUD_ICON_SIZE * 4;
+            pixels[dst..dst + HUD_ICON_SIZE * 4]
+                .copy_from_slice(&rgba[src..src + HUD_ICON_SIZE * 4]);
         }
     }
 
@@ -283,6 +304,25 @@ impl Ui {
     pub(crate) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
         let (u, v) = ui_white_uv();
         self.quad(x, y, x + w, y + h, (u, v, u, v), color);
+    }
+
+    /// An embedded 16x16 block texture, drawn as a sharp square of the requested size.
+    pub(crate) fn block_icon(&mut self, x: f32, y: f32, size: f32, icon_index: usize) {
+        let col = (icon_index % HUD_ICON_COLS) as f32;
+        let row = (icon_index / HUD_ICON_COLS) as f32;
+        let s = HUD_ICON_SIZE as f32;
+        let u0 = (col * s) / HUD_ATLAS_W as f32;
+        let u1 = ((col + 1.0) * s) / HUD_ATLAS_W as f32;
+        let v0 = (HUD_ICON_Y as f32 + row * s) / HUD_ATLAS_H as f32;
+        let v1 = (HUD_ICON_Y as f32 + (row + 1.0) * s) / HUD_ATLAS_H as f32;
+        self.quad(
+            x,
+            y,
+            x + size,
+            y + size,
+            (u0, v0, u1, v1),
+            [1.0, 1.0, 1.0, 1.0],
+        );
     }
 
     /// Rectangle outline (four borders, line width = thickness).

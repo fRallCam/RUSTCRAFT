@@ -27,6 +27,8 @@ pub(crate) const SAND: u8 = 5;
 pub(crate) const SNOW: u8 = 6;
 pub(crate) const WOOD: u8 = 7;
 pub(crate) const LEAVES: u8 = 8;
+pub(crate) const COBBLESTONE: u8 = 9;
+pub(crate) const PLANKS: u8 = 10;
 
 // Sea level (metres); air below this height is filled with water.
 pub(crate) const SEA_LEVEL: i32 = 55;
@@ -277,6 +279,8 @@ pub(crate) fn block_face_color(kind: u8, normal_y: i32) -> [f32; 3] {
         SAND => [0.85, 0.78, 0.55],
         SNOW => [0.92, 0.94, 0.97],
         WOOD => [0.42, 0.30, 0.20],
+        COBBLESTONE => [0.47, 0.48, 0.50],
+        PLANKS => [0.64, 0.51, 0.33],
         LEAVES => {
             if normal_y > 0 {
                 [0.25, 0.55, 0.22]

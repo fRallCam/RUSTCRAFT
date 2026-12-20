@@ -1,7 +1,9 @@
 use glam::Vec3;
 
 use crate::terrain::column;
-use crate::world::{AIR, DIRT, GRASS, LEAVES, SAND, SEA_LEVEL, SNOW, STONE, WATER, WOOD, World};
+use crate::world::{
+    AIR, COBBLESTONE, DIRT, GRASS, LEAVES, PLANKS, SAND, SEA_LEVEL, SNOW, STONE, WATER, WOOD, World,
+};
 
 // First-person player dimensions and physics parameters (units: metres, seconds).
 pub(crate) const PLAYER_EYE: f32 = 1.62; // eye height above the feet
@@ -59,10 +61,29 @@ fn is_solid_block(block: u8) -> bool {
 /// Max reach in metres for block interaction (left click break / right click place / middle click pick).
 pub(crate) const REACH: f32 = 6.0;
 
-/// Block types in the hotbar, selected with keys 1-7 and the mouse wheel.
-pub(crate) const HOTBAR_BLOCKS: [u8; 7] = [GRASS, DIRT, STONE, SAND, SNOW, WOOD, LEAVES];
-pub(crate) const HOTBAR_NAMES: [&str; 7] =
-    ["GRASS", "DIRT", "STONE", "SAND", "SNOW", "WOOD", "LEAVES"];
+/// Block types in the hotbar, selected with keys 1-9 and the mouse wheel.
+pub(crate) const HOTBAR_BLOCKS: [u8; 9] = [
+    GRASS,
+    DIRT,
+    STONE,
+    SAND,
+    SNOW,
+    WOOD,
+    LEAVES,
+    COBBLESTONE,
+    PLANKS,
+];
+pub(crate) const HOTBAR_NAMES: [&str; 9] = [
+    "GRASS",
+    "DIRT",
+    "STONE",
+    "SAND",
+    "SNOW",
+    "WOOD",
+    "LEAVES",
+    "COBBLESTONE",
+    "PLANKS",
+];
 
 /// Voxel ray cast from the eye along the look direction (step-by-step DDA; never misses a block).
 /// Returns (the hit block, the adjacent empty cell where a placed block goes). Water does not block sight, like air.

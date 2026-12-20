@@ -1,6 +1,7 @@
 mod app;
 mod args;
 mod bench;
+mod inventory;
 mod player;
 mod renderer;
 mod settings;
@@ -30,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "World seed: {seed}  (set one with --seed <number>; press R in game for a new random seed)"
     );
     println!(
-        "Controls: mouse look / WASD move / Space jump / Shift sprint / F fly / 1-7 blocks / LMB break, RMB place, MMB pick / F3 debug / F1 HUD / Tab help / F11 fullscreen / Esc pause"
+        "Controls: mouse look / WASD move / Space jump / Shift sprint / F fly / 1-9 blocks / E inventory / LMB break, RMB place, MMB pick / F3 debug / F1 HUD / Tab help / F11 fullscreen / Esc pause"
     );
     print_biome_stats();
     let event_loop = EventLoop::new()?;

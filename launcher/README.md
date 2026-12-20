@@ -16,7 +16,7 @@ The UI lets you set:
 - Frustum culling: on / off (same as `--no-cull`)
 - Mode: Play / Benchmark (with a duration in seconds, same as `--bench N`)
 
-In game, press Esc to open the pause menu: Resume, Settings, or Quit Game. The Settings screen has clickable gray block buttons for field of view, render distance, mouse sensitivity, fullscreen, fly mode, frustum culling and reset defaults.
+In game, press Esc to open the pause menu: Resume, Game Mode, Settings, or Quit Game. Game Mode cycles between Survival and Creative. Press E for the inventory screen (Survival backpack and hotbar counts, Creative block palette, or click the tabs to switch mode). The Settings screen has clickable gray block buttons for field of view, render distance, mouse sensitivity, fullscreen, fly mode, frustum culling and reset defaults.
 
 After clicking "Launch Game":
 - Play mode: the game runs independently; closing the launcher does not stop it, and the game log is not shown here.
