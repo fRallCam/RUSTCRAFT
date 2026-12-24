@@ -15,37 +15,35 @@ use winit::window::Window;
 
 use crate::player::Camera;
 use crate::ui::{Hud, Ui, create_hud};
-use crate::world::{CHUNK_X, CHUNK_Y, CHUNK_Z, World};
+use crate::world::{CHUNK_X, CHUNK_Y, CHUNK_Z, ChunkMesh, World};
 const VERTEX_SHADER_SRC: &str = r#"#version 330 core
 layout (location = 0) in vec3 a_pos;
 layout (location = 1) in vec3 a_color;
 
 uniform mat4 u_view_proj;
 uniform vec3 u_camera_pos;
+uniform vec2 u_fog;
 
 out vec3 v_color;
-out float v_dist;
+
+const vec3 SKY = vec3(0.55, 0.72, 0.92);
 
 void main() {
     gl_Position = u_view_proj * vec4(a_pos, 1.0);
-    v_color = a_color;
-    v_dist = length(a_pos - u_camera_pos);
+    // Fog is evaluated per vertex instead of per pixel: one smoothstep per triangle vertex
+    // rather than one per screen fragment. Block faces are small, so the gradient stays smooth.
+    float fog = smoothstep(u_fog.x, u_fog.y, length(a_pos - u_camera_pos));
+    v_color = mix(a_color, SKY, fog);
 }
 "#;
 
 const FRAGMENT_SHADER_SRC: &str = r#"#version 330 core
 in vec3 v_color;
-in float v_dist;
-
-uniform vec2 u_fog;
 
 out vec4 frag_color;
 
-const vec3 SKY = vec3(0.55, 0.72, 0.92);
-
 void main() {
-    float fog = smoothstep(u_fog.x, u_fog.y, v_dist);
-    frag_color = vec4(mix(v_color, SKY, fog), 1.0);
+    frag_color = vec4(v_color, 1.0);
 }
 "#;
 
@@ -237,6 +235,11 @@ impl GlState {
             );
             gl.uniform_3_f32(self.u_camera_pos.as_ref(), eye.x, eye.y, eye.z);
             gl.uniform_2_f32(self.u_fog.as_ref(), fog_start, fog_end);
+            // Gather the visible chunks first so they can be drawn front to back. Nearer chunks
+            // fill the depth buffer first, letting the early depth test reject hidden fragments
+            // of chunks farther away instead of shading the whole scene and overwriting it.
+            let mut visible_meshes: Vec<(&ChunkMesh, f32)> =
+                Vec::with_capacity(self.world.meshes.len());
             for (&(cx, cz), mesh) in self.world.meshes.iter() {
                 if cull {
                     // A chunk is a tall column from y=0 to y=CHUNK_Y
@@ -247,7 +250,13 @@ impl GlState {
                         continue;
                     }
                 }
-                stats.visible += 1;
+                let dx = (cx as f32 + 0.5) * CHUNK_X as f32 - eye.x;
+                let dz = (cz as f32 + 0.5) * CHUNK_Z as f32 - eye.z;
+                visible_meshes.push((mesh, dx * dx + dz * dz));
+            }
+            stats.visible = visible_meshes.len();
+            visible_meshes.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+            for (mesh, _) in visible_meshes {
                 gl.bind_vertex_array(Some(mesh.vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, mesh.vertex_count);
             }

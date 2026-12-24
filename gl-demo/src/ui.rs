@@ -275,6 +275,13 @@ impl Ui {
         }
     }
 
+    /// Start a new frame in an existing builder, keeping its vertex-buffer allocation.
+    pub(crate) fn reset(&mut self, width: u32, height: u32) {
+        self.verts.clear();
+        self.width = width.max(1) as f32;
+        self.height = height.max(1) as f32;
+    }
+
     pub(crate) fn quad(
         &mut self,
         x0: f32,

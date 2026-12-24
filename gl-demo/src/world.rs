@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::error::Error;
+use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use glow::HasContext;
@@ -14,9 +15,12 @@ pub(crate) const CHUNK_Y: usize = 312;
 // Endless world / view-distance loading: only generate and render chunks around the camera.
 // The render radius (in chunks) is a setting; a one-chunk data ring beyond it is kept
 // so boundary chunks always have complete data when querying neighbours.
-// Max data chunks to generate / chunk meshes to build per frame, to avoid stutter.
+// Max data chunks to generate / chunk meshes to build per frame. Each phase also stops after
+// WORK_TIME_BUDGET (but always does at least one item when work is available), so a slow chunk
+// does not turn the whole frame into a long hitch while the world streams in.
 const LOAD_BUDGET: usize = 8;
 const MESH_BUDGET: usize = 8;
+const WORK_TIME_BUDGET: Duration = Duration::from_millis(4);
 
 pub(crate) const AIR: u8 = 0;
 pub(crate) const STONE: u8 = 1;
@@ -363,8 +367,16 @@ impl World {
             }
         }
         missing_data.sort_unstable_by_key(|&(_, _, d)| d);
-        for &(cx, cz, _) in missing_data.iter().take(LOAD_BUDGET) {
+        let data_start = Instant::now();
+        let mut data_built = 0usize;
+        for &(cx, cz, _) in &missing_data {
+            if data_built >= LOAD_BUDGET
+                || (data_built > 0 && data_start.elapsed() >= WORK_TIME_BUDGET)
+            {
+                break;
+            }
             self.chunks.insert((cx, cz), Chunk::new(cx, cz));
+            data_built += 1;
         }
 
         // 3. Build missing chunk meshes. All 3x3 neighbour data must exist
@@ -380,10 +392,18 @@ impl World {
             }
         }
         missing_mesh.sort_unstable_by_key(|&(_, _, d)| d);
-        for &(cx, cz, _) in missing_mesh.iter().take(MESH_BUDGET) {
+        let mesh_start = Instant::now();
+        let mut meshes_built = 0usize;
+        for &(cx, cz, _) in &missing_mesh {
+            if meshes_built >= MESH_BUDGET
+                || (meshes_built > 0 && mesh_start.elapsed() >= WORK_TIME_BUDGET)
+            {
+                break;
+            }
             if let Ok(mesh) = create_chunk_mesh(gl, self, cx, cz) {
                 self.meshes.insert((cx, cz), mesh);
             }
+            meshes_built += 1;
         }
 
         if center != self.center {
@@ -488,47 +508,147 @@ impl World {
     }
 }
 
-/// Build the mesh for one chunk (hidden-face culling). Vertices are baked directly into world coordinates,
-/// so all chunks share the same view_proj and no per-chunk model matrix is needed.
+/// A packed chunk vertex: 12 bytes of position followed by a normalized RGBA color.
+/// The alpha byte is not used by the shader, but keeps each vertex 16 bytes and naturally aligned.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ChunkVertex {
+    position: [f32; 3],
+    color: [u8; 4],
+}
+
+/// The 3x3 chunk neighbourhood around the chunk being meshed, looked up once per mesh build.
+/// The old mesher called World::block for every neighbour query: that did a hash-map lookup
+/// and two Euclidean divisions per block face. This table turns interior lookups into direct
+/// array reads and only touches a neighbouring chunk on its shared border.
+struct NeighborChunks<'a> {
+    grid: [[Option<&'a Chunk>; 3]; 3],
+}
+
+impl<'a> NeighborChunks<'a> {
+    fn load(world: &'a World, cx: i32, cz: i32) -> Self {
+        Self {
+            grid: [
+                [
+                    world.chunks.get(&(cx - 1, cz - 1)),
+                    world.chunks.get(&(cx, cz - 1)),
+                    world.chunks.get(&(cx + 1, cz - 1)),
+                ],
+                [
+                    world.chunks.get(&(cx - 1, cz)),
+                    world.chunks.get(&(cx, cz)),
+                    world.chunks.get(&(cx + 1, cz)),
+                ],
+                [
+                    world.chunks.get(&(cx - 1, cz + 1)),
+                    world.chunks.get(&(cx, cz + 1)),
+                    world.chunks.get(&(cx + 1, cz + 1)),
+                ],
+            ],
+        }
+    }
+
+    /// Read a block given chunk-local x/z (which may be -1 or 16 at the border) and a world y.
+    /// Missing chunks are air, below the world is stone: the same rules as World::block.
+    #[inline]
+    fn get(&self, x: i32, y: i32, z: i32) -> u8 {
+        if y < 0 {
+            return STONE;
+        }
+        if y >= CHUNK_Y as i32 {
+            return AIR;
+        }
+        let (xi, lx) = if x < 0 {
+            (0, (x + CHUNK_X as i32) as usize)
+        } else if x >= CHUNK_X as i32 {
+            (2, (x - CHUNK_X as i32) as usize)
+        } else {
+            (1, x as usize)
+        };
+        let (zi, lz) = if z < 0 {
+            (0, (z + CHUNK_Z as i32) as usize)
+        } else if z >= CHUNK_Z as i32 {
+            (2, (z - CHUNK_Z as i32) as usize)
+        } else {
+            (1, z as usize)
+        };
+        let Some(chunk) = self.grid[zi][xi] else {
+            return AIR;
+        };
+        chunk.blocks[y as usize * CHUNK_X * CHUNK_Z + lz * CHUNK_X + lx]
+    }
+}
+
+/// Build the vertex list for one chunk (hidden-face culling). Vertices are baked directly into
+/// world coordinates, so all chunks share the same view_proj and no per-chunk model matrix is needed.
+fn build_chunk_vertices(world: &World, cx: i32, cz: i32) -> Vec<ChunkVertex> {
+    let neighbors = NeighborChunks::load(world, cx, cz);
+    let Some(center) = neighbors.grid[1][1] else {
+        return Vec::new();
+    };
+    // Only walk up to this chunk's highest non-air block. Most chunks are air above the surface,
+    // and walking all 312 layers spent most of the mesher's time testing empty blocks.
+    let Some(top) = center.blocks.iter().rposition(|&block| block != AIR) else {
+        return Vec::new();
+    };
+    let max_y = top / (CHUNK_X * CHUNK_Z);
+
+    let mut data: Vec<ChunkVertex> = Vec::with_capacity(8 * 1024);
+    let base_x = cx * CHUNK_X as i32;
+    let base_z = cz * CHUNK_Z as i32;
+
+    for y in 0..=max_y as i32 {
+        let y_base = y as usize * CHUNK_X * CHUNK_Z;
+        for z in 0..CHUNK_Z as i32 {
+            for x in 0..CHUNK_X as i32 {
+                let kind = center.blocks[y_base + z as usize * CHUNK_X + x as usize];
+                if kind == AIR {
+                    continue;
+                }
+                let wx = base_x + x;
+                let wz = base_z + z;
+                let mut block_shade_cache: Option<f32> = None;
+                for (normal, brightness, corners) in &FACES {
+                    if neighbors.get(x + normal[0], y + normal[1], z + normal[2]) != AIR {
+                        continue;
+                    }
+                    let base = block_face_color(kind, normal[1]);
+                    // Every visible face of the same block shares one shade value.
+                    let shade = brightness
+                        * *block_shade_cache.get_or_insert_with(|| block_shade(wx, y, wz));
+                    let color = [
+                        (base[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (base[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (base[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
+                        255,
+                    ];
+                    for idx in [0usize, 1, 2, 0, 2, 3] {
+                        let corner = &corners[idx];
+                        data.push(ChunkVertex {
+                            position: [
+                                wx as f32 + corner[0] + 0.5,
+                                y as f32 + corner[1] + 0.5,
+                                wz as f32 + corner[2] + 0.5,
+                            ],
+                            color,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    data
+}
+
+/// Build one chunk's GPU mesh. Vertices are 16 bytes each: float position, normalized byte color.
 fn create_chunk_mesh(
     gl: &glow::Context,
     world: &World,
     cx: i32,
     cz: i32,
 ) -> Result<ChunkMesh, Box<dyn Error>> {
-    let mut data: Vec<f32> = Vec::new();
-    let mut faces = 0usize;
-    let base_x = cx * CHUNK_X as i32;
-    let base_z = cz * CHUNK_Z as i32;
-
-    for y in 0..CHUNK_Y as i32 {
-        for z in 0..CHUNK_Z as i32 {
-            for x in 0..CHUNK_X as i32 {
-                let wx = base_x + x;
-                let wz = base_z + z;
-                let kind = world.block(wx, y, wz);
-                if kind == AIR {
-                    continue;
-                }
-                for (normal, brightness, corners) in &FACES {
-                    if world.block(wx + normal[0], y + normal[1], wz + normal[2]) != AIR {
-                        continue;
-                    }
-                    let base = block_face_color(kind, normal[1]);
-                    let shade = brightness * block_shade(wx, y, wz);
-                    let color = [base[0] * shade, base[1] * shade, base[2] * shade];
-                    for idx in [0usize, 1, 2, 0, 2, 3] {
-                        let corner = &corners[idx];
-                        data.push(wx as f32 + corner[0] + 0.5);
-                        data.push(y as f32 + corner[1] + 0.5);
-                        data.push(wz as f32 + corner[2] + 0.5);
-                        data.extend_from_slice(&color);
-                    }
-                    faces += 1;
-                }
-            }
-        }
-    }
+    let data = build_chunk_vertices(world, cx, cz);
+    let vertex_count = data.len() as i32;
 
     unsafe {
         let vao = gl.create_vertex_array()?;
@@ -542,13 +662,13 @@ fn create_chunk_mesh(
         );
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
 
-        let f32_size = std::mem::size_of::<f32>() as i32;
-        let stride = 6 * f32_size;
+        let stride = std::mem::size_of::<ChunkVertex>() as i32;
+        let color_offset = std::mem::offset_of!(ChunkVertex, color) as i32;
 
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
         gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 3 * f32_size);
+        gl.vertex_attrib_pointer_f32(1, 3, glow::UNSIGNED_BYTE, true, stride, color_offset);
 
         gl.bind_vertex_array(None);
         gl.bind_buffer(glow::ARRAY_BUFFER, None);
@@ -556,7 +676,70 @@ fn create_chunk_mesh(
         Ok(ChunkMesh {
             vao,
             vbo,
-            vertex_count: (faces * 6) as i32,
+            vertex_count,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_world() -> World {
+        World {
+            chunks: HashMap::new(),
+            meshes: HashMap::new(),
+            center: (0, 0),
+        }
+    }
+
+    fn chunk_with_blocks(blocks: &[(usize, usize, usize, u8)]) -> Chunk {
+        let mut data = vec![AIR; CHUNK_X * CHUNK_Z * CHUNK_Y];
+        for &(x, y, z, kind) in blocks {
+            data[y * CHUNK_X * CHUNK_Z + z * CHUNK_X + x] = kind;
+        }
+        Chunk { blocks: data }
+    }
+
+    #[test]
+    fn mesher_emits_all_faces_for_an_isolated_block() {
+        let mut world = test_world();
+        world
+            .chunks
+            .insert((0, 0), chunk_with_blocks(&[(4, 100, 4, STONE)]));
+        let vertices = build_chunk_vertices(&world, 0, 0);
+        assert_eq!(vertices.len(), 36);
+        assert!(vertices.iter().all(|vertex| vertex.color[3] == 255));
+    }
+
+    #[test]
+    fn mesher_skips_the_bottom_face_at_world_height_zero() {
+        let mut world = test_world();
+        world
+            .chunks
+            .insert((0, 0), chunk_with_blocks(&[(4, 0, 4, STONE)]));
+        assert_eq!(build_chunk_vertices(&world, 0, 0).len(), 30);
+    }
+
+    #[test]
+    fn mesher_culls_faces_across_a_chunk_border() {
+        let mut world = test_world();
+        world
+            .chunks
+            .insert((0, 0), chunk_with_blocks(&[(15, 100, 8, STONE)]));
+        world
+            .chunks
+            .insert((1, 0), chunk_with_blocks(&[(0, 100, 8, STONE)]));
+        assert_eq!(build_chunk_vertices(&world, 0, 0).len(), 30);
+        assert_eq!(build_chunk_vertices(&world, 1, 0).len(), 30);
+    }
+
+    #[test]
+    fn mesher_includes_the_top_layer_of_the_chunk() {
+        let mut world = test_world();
+        world
+            .chunks
+            .insert((0, 0), chunk_with_blocks(&[(4, CHUNK_Y - 1, 4, STONE)]));
+        assert_eq!(build_chunk_vertices(&world, 0, 0).len(), 36);
     }
 }

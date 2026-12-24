@@ -99,6 +99,8 @@ pub(crate) struct App {
     bench: Option<Bench>,
     /// Draw stats for the previous frame, used by the HUD and title bar.
     last_stats: DrawStats,
+    /// Reused GUI vertex buffer; handing it back after drawing avoids reallocating it every frame.
+    ui_cache: Ui,
     /// Whether the mouse is locked to the window (first-person view).
     grabbed: bool,
     /// Fallback when mouse grab fails: hold the left button and drag to look around.
@@ -154,6 +156,7 @@ impl App {
             cull,
             bench: bench_seconds.map(|seconds| Bench::new(seconds, cull)),
             last_stats: DrawStats::default(),
+            ui_cache: Ui::new(0, 0),
             grabbed: false,
             left_pressed: false,
             last_cursor: None,
@@ -285,9 +288,10 @@ impl App {
     }
 
     /// Build the whole GUI for this frame from the current state: debug info, crosshair, hotbar, help panel, pause menu.
-    fn build_ui(&self, stats: DrawStats) -> Ui {
+    fn build_ui(&mut self, stats: DrawStats) -> Ui {
         let (w, h) = self.screen_size();
-        let mut ui = Ui::new(w, h);
+        let mut ui = std::mem::replace(&mut self.ui_cache, Ui::new(0, 0));
+        ui.reset(w, h);
         let wf = w as f32;
         let hf = h as f32;
 
@@ -1559,6 +1563,7 @@ impl ApplicationHandler for App {
                     state.draw_ui(&ui);
                     state.present();
                 }
+                self.ui_cache = ui;
 
                 if let Some(bench) = &mut self.bench {
                     let screen = self.state.as_ref().map_or((0, 0), |s| (s.width, s.height));
