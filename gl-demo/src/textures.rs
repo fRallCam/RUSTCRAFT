@@ -114,13 +114,15 @@ pub(crate) fn block_face_tile(kind: u8, normal_y: i32) -> usize {
     }
 }
 
-/// Normalized atlas rectangle (u0, v0, u1, v1) for one tile. Insets by half a texel so
-/// NEAREST sampling on a face edge never picks a neighbouring tile.
+/// Normalized atlas rectangle (u0, v0, u1, v1) for one tile. The inset must stay far
+/// smaller than one texel: a half-texel inset shrinks the usable range from 16 texels to 15
+/// and makes the last texel column only half as wide. A tiny guard band still prevents
+/// NEAREST sampling at a face edge from picking the neighbouring tile.
 pub(crate) fn tile_uv_rect(tile: usize) -> [f32; 4] {
     assert!(tile < TILE_COUNT, "tile index out of bounds");
     let col = tile % ATLAS_COLS;
     let row = tile / ATLAS_COLS;
-    let inset = 0.5;
+    let inset = 0.01;
     let x0 = (col * TILE_SIZE) as f32 + inset;
     let y0 = (row * TILE_SIZE) as f32 + inset;
     let x1 = ((col + 1) * TILE_SIZE) as f32 - inset;
@@ -281,6 +283,16 @@ mod tests {
             assert!(rect[0] > 0.0 && rect[1] > 0.0 && rect[2] < 1.0 && rect[3] < 1.0);
             assert!(rect[0] < rect[2] && rect[1] < rect[3]);
             assert!(seen.insert(rect.map(f32::to_bits)), "tile rect repeated");
+        }
+    }
+
+    #[test]
+    fn tile_rects_span_all_sixteen_texels() {
+        for tile in 0..TILE_COUNT {
+            let rect = tile_uv_rect(tile);
+            let width_texels = (rect[2] - rect[0]) * ATLAS_WIDTH as f32;
+            let height_texels = (rect[3] - rect[1]) * ATLAS_HEIGHT as f32;
+            assert!(width_texels >= 15.98 && height_texels >= 15.98);
         }
     }
 }

@@ -109,7 +109,9 @@ const FACES: [([i32; 3], f32, [[f32; 3]; 4]); 6] = [
 /// V grows downward in the atlas. Side faces are upright: the top of the texture is at the top
 /// of the block, which keeps the grass strip and log bark the right way up.
 const SIDE_FACE_UVS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-const TOP_FACE_UVS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+/// Top faces use the same upright mapping: row 0 of the PNG points north (-Z), so a
+/// plank or log-top texture is not rotated 180 degrees relative to the side faces.
+const TOP_FACE_UVS: [[f32; 2]; 4] = SIDE_FACE_UVS;
 const FACE_UVS: [[[f32; 2]; 4]; 6] = [
     SIDE_FACE_UVS,
     SIDE_FACE_UVS,
