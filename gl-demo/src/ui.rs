@@ -315,6 +315,18 @@ impl Ui {
 
     /// An embedded 16x16 block texture, drawn as a sharp square of the requested size.
     pub(crate) fn block_icon(&mut self, x: f32, y: f32, size: f32, icon_index: usize) {
+        self.block_icon_tinted(x, y, size, icon_index, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// Same as `block_icon`, multiplied by a colour/alpha (used to dim empty HUD icons).
+    pub(crate) fn block_icon_tinted(
+        &mut self,
+        x: f32,
+        y: f32,
+        size: f32,
+        icon_index: usize,
+        color: [f32; 4],
+    ) {
         let col = (icon_index % HUD_ICON_COLS) as f32;
         let row = (icon_index / HUD_ICON_COLS) as f32;
         let s = HUD_ICON_SIZE as f32;
@@ -322,14 +334,7 @@ impl Ui {
         let u1 = ((col + 1.0) * s) / HUD_ATLAS_W as f32;
         let v0 = (HUD_ICON_Y as f32 + row * s) / HUD_ATLAS_H as f32;
         let v1 = (HUD_ICON_Y as f32 + (row + 1.0) * s) / HUD_ATLAS_H as f32;
-        self.quad(
-            x,
-            y,
-            x + size,
-            y + size,
-            (u0, v0, u1, v1),
-            [1.0, 1.0, 1.0, 1.0],
-        );
+        self.quad(x, y, x + size, y + size, (u0, v0, u1, v1), color);
     }
 
     /// Rectangle outline (four borders, line width = thickness).

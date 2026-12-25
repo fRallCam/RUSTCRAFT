@@ -13,7 +13,9 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::args::random_seed;
 use crate::bench::Bench;
-use crate::inventory::{BACKPACK_SLOTS, GameMode, HOTBAR_SLOTS, Inventory, ItemStack};
+use crate::inventory::{
+    APPLE, BACKPACK_SLOTS, GameMode, HOTBAR_SLOTS, Inventory, ItemStack, item_icon, item_name,
+};
 use crate::player::{
     Camera, FLY_SPEED, GRAVITY, HOTBAR_BLOCKS, HOTBAR_NAMES, JUMP_SPEED, MAX_FALL,
     MOUSE_SENSITIVITY, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, REACH, SPRINT_SPEED, WALK_SPEED,
@@ -21,9 +23,15 @@ use crate::player::{
 };
 use crate::renderer::{DrawStats, GlState};
 use crate::settings::Settings;
+use crate::survival::{
+    APPLE_HUNGER, DamageReason, MAX_AIR, MAX_HEALTH, MAX_HUNGER, Survival, fall_damage,
+};
 use crate::terrain::{column, set_world_seed, world_seed};
 use crate::ui::Ui;
-use crate::world::{AIR, CHUNK_X, CHUNK_Y, CHUNK_Z};
+use crate::world::{
+    AIR, CHUNK_X, CHUNK_Y, CHUNK_Z, COBBLESTONE, DIRT, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE,
+    WATER, WOOD,
+};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     Resume,
@@ -82,6 +90,116 @@ enum InventoryHit {
     Hotbar(usize),
 }
 
+/// A click on the death screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeathAction {
+    Respawn,
+    Quit,
+}
+
+/// The survival block currently being mined (left mouse button held).
+#[derive(Clone, Copy)]
+struct MiningProgress {
+    pos: (i32, i32, i32),
+    progress: f32,
+}
+
+/// Seven-row pixel heart used by the survival HUD.
+const HEART_PATTERN: [&str; 7] = [
+    ".##.##.", "#######", "#######", "#######", ".#####.", "..###..", "...#...",
+];
+/// Seven-row bubble ring shown while the player is underwater.
+const BUBBLE_PATTERN: [&str; 7] = [
+    "..###..", ".#...#.", "#.....#", "#.....#", "#.....#", ".#...#.", "..###..",
+];
+
+/// Seconds of holding the left mouse button needed to break one block in Survival.
+fn block_break_time(kind: u8) -> f32 {
+    match kind {
+        GRASS => 0.75,
+        DIRT => 0.6,
+        SAND => 0.5,
+        SNOW => 0.25,
+        LEAVES => 0.3,
+        WOOD => 2.0,
+        PLANKS => 1.8,
+        COBBLESTONE => 4.5,
+        STONE => 5.0,
+        _ => 1.0,
+    }
+}
+
+/// The item a broken block leaves behind when playing Survival.
+fn block_drop(kind: u8) -> u8 {
+    match kind {
+        GRASS => DIRT,
+        STONE => COBBLESTONE,
+        _ => kind,
+    }
+}
+
+/// Draw a small pixel-art shape from a '#' map using solid UI rectangles.
+fn draw_pixel_shape(ui: &mut Ui, x: f32, y: f32, cell: f32, rows: &[&str], color: [f32; 4]) {
+    for (row, line) in rows.iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '#' {
+                ui.rect(
+                    x + col as f32 * cell,
+                    y + row as f32 * cell,
+                    cell,
+                    cell,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// Draw one heart: state 0 = empty, 1 = half, 2 = full.
+fn draw_heart(ui: &mut Ui, x: f32, y: f32, cell: f32, state: i32) {
+    // A slightly inflated dark silhouette gives the heart a crisp outline on any background.
+    for (row, line) in HEART_PATTERN.iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '#' {
+                ui.rect(
+                    x + col as f32 * cell - 1.0,
+                    y + row as f32 * cell - 1.0,
+                    cell + 2.0,
+                    cell + 2.0,
+                    [0.05, 0.015, 0.02, 0.92],
+                );
+            }
+        }
+    }
+    for (row, line) in HEART_PATTERN.iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch != '#' {
+                continue;
+            }
+            let lit = state == 2 || (state == 1 && col <= 3);
+            let color = if lit {
+                [0.88, 0.16, 0.19, 1.0]
+            } else {
+                [0.24, 0.055, 0.07, 0.92]
+            };
+            ui.rect(
+                x + col as f32 * cell,
+                y + row as f32 * cell,
+                cell,
+                cell,
+                color,
+            );
+        }
+    }
+    if state >= 1 {
+        let shine = [1.0, 0.52, 0.52, 1.0];
+        ui.rect(x + cell, y + cell, cell, cell, shine);
+        if state == 2 {
+            ui.rect(x + cell, y + 2.0 * cell, cell, cell, [1.0, 0.66, 0.64, 1.0]);
+        }
+    }
+}
+
 pub(crate) struct App {
     window: Option<Window>,
     state: Option<GlState>,
@@ -138,6 +256,18 @@ pub(crate) struct App {
     inventory: Inventory,
     /// Whether the E inventory screen is open (it shows the cursor and stops player physics).
     inventory_open: bool,
+    /// Health, hunger, air supply and their timers (used in Survival mode).
+    survival: Survival,
+    /// Whether the player is on the You Died screen.
+    dead: bool,
+    /// Where the player is placed after a respawn.
+    spawn_point: Vec3,
+    /// Distance fallen since leaving the ground/jump apex, for fall damage.
+    fall_distance: f32,
+    /// Survival block breaking progress while the left mouse button is held.
+    mining: Option<MiningProgress>,
+    /// Small deterministic random generator used for leaf drops.
+    rng_state: u32,
 }
 
 impl App {
@@ -176,6 +306,12 @@ impl App {
             mode: GameMode::Survival,
             inventory: Inventory::starter(),
             inventory_open: false,
+            survival: Survival::new(),
+            dead: false,
+            spawn_point: Vec3::ZERO,
+            fall_distance: 0.0,
+            mining: None,
+            rng_state: random_seed(),
         }
     }
 
@@ -283,6 +419,15 @@ impl App {
                 h,
                 HOTBAR_NAMES[self.hotbar]
             ),
+            format!(
+                "HEALTH {}/{}   HUNGER {}/{}   AIR {:.1}/{:.0}",
+                self.survival.health,
+                MAX_HEALTH,
+                self.survival.hunger,
+                MAX_HUNGER,
+                self.survival.air,
+                MAX_AIR
+            ),
             format!("GL {}", renderer),
         ]
     }
@@ -309,6 +454,10 @@ impl App {
             return ui;
         }
 
+        if self.dead {
+            self.build_death_screen(&mut ui, wf, hf);
+            return ui;
+        }
         if self.paused {
             if self.settings_open {
                 self.build_settings_screen(&mut ui, wf, hf);
@@ -359,6 +508,14 @@ impl App {
                 );
             }
 
+            if self.mode == GameMode::Survival {
+                let flash = self.survival.hurt_flash.min(1.0);
+                if flash > 0.0 {
+                    ui.rect(0.0, 0.0, wf, hf, [0.82, 0.05, 0.04, flash * 0.32]);
+                }
+                self.build_survival_hud(&mut ui, wf, hf);
+                self.build_mining_overlay(&mut ui, wf, hf);
+            }
             self.build_crosshair(&mut ui, wf, hf);
             self.build_hotbar(&mut ui, wf, hf);
         }
@@ -412,7 +569,7 @@ impl App {
         ui.rect(x, y, size, size, bg);
         ui.frame(x, y, size, size, 1.5, [0.36, 0.39, 0.45, 0.95]);
         if let Some(stack) = item {
-            if let Some(icon_index) = HOTBAR_BLOCKS.iter().position(|&b| b == stack.kind) {
+            if let Some(icon_index) = item_icon(stack.kind) {
                 let icon = 32.0f32;
                 ui.block_icon(
                     x + (size - icon) * 0.5,
@@ -487,8 +644,160 @@ impl App {
             y0 - 22.0,
             1.6,
             [1.0, 1.0, 1.0, 0.95],
-            HOTBAR_NAMES[self.hotbar],
+            self.selected_item_name(),
         );
+    }
+
+    /// Name of the item in the selected hotbar slot for the current mode.
+    fn selected_item_name(&self) -> &'static str {
+        match self.mode {
+            GameMode::Survival => self
+                .inventory
+                .hotbar(self.hotbar)
+                .map_or("EMPTY", |stack| item_name(stack.kind)),
+            GameMode::Creative => HOTBAR_NAMES[self.hotbar],
+        }
+    }
+
+    /// Survival status icons: ten hearts on the left and ten apples (hunger) on the right.
+    fn build_survival_hud(&self, ui: &mut Ui, w: f32, h: f32) {
+        let slot = 46.0f32;
+        let gap = 4.0f32;
+        let total = HOTBAR_SLOTS as f32 * slot + (HOTBAR_SLOTS - 1) as f32 * gap;
+        let x0 = ((w - total) * 0.5).floor();
+        let row_y = h - 58.0 - 20.0;
+        let hearts = MAX_HEALTH / 2;
+        let health = self.survival.health.clamp(0, MAX_HEALTH);
+        for i in 0..hearts {
+            let value = health - i * 2;
+            let state = if value >= 2 {
+                2
+            } else if value == 1 {
+                1
+            } else {
+                0
+            };
+            draw_heart(ui, x0 + i as f32 * 16.0, row_y, 2.0, state);
+        }
+
+        let icon = 14.0f32;
+        let step = 16.0f32;
+        let food_x = x0 + total - (hearts as f32 * step - 2.0);
+        for i in 0..hearts {
+            let threshold = (i as i32 + 1) * 2;
+            let full = self.survival.hunger >= threshold;
+            let color = if full {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                [0.36, 0.36, 0.40, 0.42]
+            };
+            ui.block_icon_tinted(food_x + i as f32 * step, row_y, icon, 9, color);
+        }
+
+        // Bubble row above the hunger icons while the air supply is not full.
+        if self.survival.air < MAX_AIR - 0.05 {
+            let bubbles = 10;
+            let ratio = self.survival.air / MAX_AIR;
+            let remaining = (ratio * bubbles as f32).ceil() as usize;
+            let by = row_y - 15.0;
+            for i in 0..bubbles {
+                let bx = food_x + i as f32 * step;
+                let color = if i < remaining {
+                    [0.62, 0.86, 1.0, 0.95]
+                } else {
+                    [0.20, 0.25, 0.30, 0.55]
+                };
+                draw_pixel_shape(ui, bx + 1.5, by, 1.4, &BUBBLE_PATTERN, color);
+            }
+        }
+    }
+
+    /// A small progress bar under the crosshair while a survival block is being mined.
+    fn build_mining_overlay(&self, ui: &mut Ui, w: f32, h: f32) {
+        let Some(mining) = self.mining else {
+            return;
+        };
+        let progress = mining.progress.clamp(0.0, 1.0);
+        let bw = 96.0f32;
+        let bh = 5.0f32;
+        let bx = ((w - bw) * 0.5).floor();
+        let by = (h * 0.5).floor() + 30.0;
+        ui.rect(
+            bx - 1.0,
+            by - 1.0,
+            bw + 2.0,
+            bh + 2.0,
+            [0.02, 0.02, 0.03, 0.85],
+        );
+        ui.rect(bx, by, bw * progress, bh, [0.98, 0.84, 0.42, 0.95]);
+    }
+
+    /// The two clickable buttons on the You Died screen.
+    fn death_buttons(
+        &self,
+        w: f32,
+        h: f32,
+    ) -> [(DeathAction, f32, f32, f32, f32, &'static str); 2] {
+        let bw = 280.0f32;
+        let bh = 44.0f32;
+        let gap = 12.0f32;
+        let x = ((w - bw) * 0.5).floor();
+        let y = (h * 0.5).floor() - 8.0;
+        [
+            (DeathAction::Respawn, x, y, bw, bh, "RESPAWN"),
+            (DeathAction::Quit, x, y + bh + gap, bw, bh, "QUIT GAME"),
+        ]
+    }
+
+    fn build_death_screen(&self, ui: &mut Ui, w: f32, h: f32) {
+        ui.rect(0.0, 0.0, w, h, [0.22, 0.015, 0.02, 0.70]);
+        ui.text_centered(w * 0.5, h * 0.20, 4.0, [1.0, 0.24, 0.20, 1.0], "YOU DIED!");
+        ui.text_centered(
+            w * 0.5,
+            h * 0.20 + 48.0,
+            1.8,
+            [1.0, 0.86, 0.82, 1.0],
+            self.survival.death_reason.death_message(),
+        );
+        ui.text_centered(
+            w * 0.5,
+            h * 0.20 + 76.0,
+            1.4,
+            [0.92, 0.70, 0.68, 0.95],
+            "YOUR INVENTORY WAS LOST",
+        );
+        for (action, x, y, bw, bh, label) in self.death_buttons(w, h) {
+            let hovered = self.pointer_over(x, y, bw, bh);
+            ui.block_button(x, y, bw, bh, hovered);
+            ui.text_centered(
+                x + bw * 0.5,
+                y + (bh - 7.0 * 1.8) * 0.5,
+                1.8,
+                [1.0, 1.0, 1.0, 1.0],
+                label,
+            );
+            let _ = action;
+        }
+        ui.text_centered(
+            w * 0.5,
+            h * 0.5 + 126.0,
+            1.2,
+            [0.95, 0.82, 0.78, 0.92],
+            "PRESS ENTER TO RESPAWN",
+        );
+    }
+
+    fn death_action_at(&self) -> Option<DeathAction> {
+        let (w, h) = self.screen_size();
+        self.death_buttons(w as f32, h as f32)
+            .into_iter()
+            .find_map(|(action, x, y, bw, bh, _)| {
+                if self.pointer_over(x, y, bw, bh) {
+                    Some(action)
+                } else {
+                    None
+                }
+            })
     }
 
     /// Tab shortcut help panel.
@@ -497,11 +806,11 @@ impl App {
             ("W A S D", "MOVE"),
             ("SPACE", "JUMP / FLY UP"),
             ("SHIFT", "SPRINT / FLY DOWN"),
-            ("F", "TOGGLE FLY"),
+            ("F", "TOGGLE FLY (CREATIVE ONLY)"),
             ("E", "OPEN INVENTORY"),
             ("1-9 / WHEEL", "SELECT HOTBAR BLOCK"),
-            ("LEFT CLICK", "BREAK BLOCK"),
-            ("RIGHT CLICK", "PLACE BLOCK"),
+            ("LEFT CLICK", "BREAK BLOCK (HOLD IN SURVIVAL)"),
+            ("RIGHT CLICK", "PLACE BLOCK / EAT APPLE"),
             ("MIDDLE CLICK", "PICK BLOCK"),
             ("C", "TOGGLE CULL"),
             ("R", "NEW RANDOM SEED"),
@@ -730,10 +1039,7 @@ impl App {
 
     /// Label for a stack, shown in the hover tooltip.
     fn item_label(&self, stack: ItemStack, show_count: bool) -> String {
-        let name = HOTBAR_BLOCKS
-            .iter()
-            .position(|&b| b == stack.kind)
-            .map_or("BLOCK", |i| HOTBAR_NAMES[i]);
+        let name = item_name(stack.kind);
         if show_count && stack.count > 1 {
             format!("{name} X{}", stack.count)
         } else {
@@ -777,7 +1083,7 @@ impl App {
         let (label, hint) = if self.mode == GameMode::Survival {
             (
                 "BACKPACK",
-                "E / ESC: CLOSE   CLICK A STACK TO SELECT IT IN THE HOTBAR",
+                "E / ESC: CLOSE   CLICK A STACK TO SELECT OR SWAP IT INTO THE HOTBAR",
             )
         } else {
             (
@@ -952,11 +1258,24 @@ impl App {
             }
             InventoryHit::Backpack(i) => {
                 if let Some(stack) = self.inventory.backpack(i) {
-                    if let Some(index) = HOTBAR_BLOCKS.iter().position(|&b| b == stack.kind) {
+                    // If the item is already in the hotbar, select it. Otherwise put it into
+                    // the currently selected hotbar slot (the old stack moves to the backpack).
+                    let existing = (0..HOTBAR_SLOTS).find(|&slot| {
+                        self.inventory
+                            .hotbar(slot)
+                            .is_some_and(|s| s.kind == stack.kind)
+                    });
+                    if let Some(index) = existing {
                         if self.hotbar != index {
                             self.hotbar = index;
-                            println!("Selected block: {}", HOTBAR_NAMES[index]);
+                            println!("Selected item: {}", item_name(stack.kind));
                         }
+                    } else if self.inventory.swap_with_hotbar(i, self.hotbar) {
+                        println!(
+                            "Moved {} to hotbar slot {}",
+                            item_name(stack.kind),
+                            self.hotbar + 1
+                        );
                     }
                 }
             }
@@ -1059,23 +1378,33 @@ impl App {
         self.grab_cursor();
     }
 
-    /// F key / menu: toggle walking <-> flying.
+    /// F key / menu: toggle walking <-> flying (Creative only; Survival has no flight).
     fn toggle_fly(&mut self) {
+        if self.mode != GameMode::Creative {
+            println!("Fly is only available in Creative mode");
+            return;
+        }
         self.fly = !self.fly;
         self.velocity_y = 0.0;
         self.on_ground = false;
+        self.fall_distance = 0.0;
         println!("Fly mode: {}", if self.fly { "on" } else { "off" });
     }
 
     /// Switch between Survival and Creative (the inventory tabs and pause menu use this).
     fn cycle_game_mode(&mut self) {
-        self.mode = self.mode.next();
-        println!("Game mode: {}", self.mode.name());
+        self.set_game_mode(self.mode.next());
     }
 
     fn set_game_mode(&mut self, mode: GameMode) {
         if self.mode != mode {
             self.mode = mode;
+            if mode == GameMode::Survival {
+                self.fly = false;
+            }
+            self.velocity_y = 0.0;
+            self.fall_distance = 0.0;
+            self.mining = None;
             println!("Game mode: {}", self.mode.name());
         }
     }
@@ -1116,9 +1445,90 @@ impl App {
         println!("Fullscreen: {}", if self.fullscreen { "on" } else { "off" });
     }
 
-    /// Left click: break the block pointed at within 6 m of the crosshair.
-    fn break_target(&mut self) {
+    /// Remove a block after it has fully cracked, collect its drop in Survival and sometimes find an apple in leaves.
+    fn finish_break(&mut self, hit: (i32, i32, i32), kind: u8) {
         let Some(state) = &mut self.state else {
+            return;
+        };
+        if !state.world.edit_block(&state.gl, hit.0, hit.1, hit.2, AIR) {
+            return;
+        }
+        println!("Broke block: {} {} {}", hit.0, hit.1, hit.2);
+        if self.mode == GameMode::Survival {
+            if !self.inventory.add_block(block_drop(kind)) {
+                println!("Inventory full; block not collected");
+            }
+            if kind == LEAVES && self.next_rand() % 100 < 15 {
+                if self.inventory.add_block(APPLE) {
+                    println!("Found an apple in the leaves!");
+                } else {
+                    println!("Inventory full; the apple was lost");
+                }
+            }
+        }
+    }
+
+    /// Tiny deterministic LCG used for leaf drop rolls.
+    fn next_rand(&mut self) -> u32 {
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(1664525)
+            .wrapping_add(1013904223);
+        self.rng_state >> 16
+    }
+
+    /// One step of Survival mining: hold the left mouse button on a block until its crack meter fills.
+    fn update_mining(&mut self, dt: f32) {
+        if self.mode != GameMode::Survival
+            || self.dead
+            || self.paused
+            || self.inventory_open
+            || !self.left_pressed
+            || !self.grabbed
+        {
+            self.mining = None;
+            return;
+        }
+        let Some(hit) = self.state.as_ref().and_then(|state| {
+            raycast_block(
+                &state.world,
+                self.camera.eye(),
+                self.camera.forward(),
+                REACH,
+            )
+            .map(|(hit, _)| hit)
+        }) else {
+            self.mining = None;
+            return;
+        };
+        let kind = self
+            .state
+            .as_ref()
+            .map_or(AIR, |state| state.world.block(hit.0, hit.1, hit.2));
+        if kind == AIR {
+            self.mining = None;
+            return;
+        }
+        let mut progress = match self.mining {
+            Some(mining) if mining.pos == hit => mining.progress,
+            _ => 0.0,
+        };
+        progress += dt / block_break_time(kind);
+        if progress >= 1.0 {
+            self.mining = None;
+            self.finish_break(hit, kind);
+        } else {
+            self.mining = Some(MiningProgress { pos: hit, progress });
+            if self.mode == GameMode::Survival {
+                self.survival.add_exhaustion(dt * 0.02);
+            }
+        }
+    }
+
+    /// Left click / tap: break the block pointed at within 6 m of the crosshair.
+    /// Creative breaks it instantly; Survival holds a crack meter in update_mining.
+    fn break_target(&mut self) {
+        let Some(state) = &self.state else {
             return;
         };
         let Some((hit, _)) = raycast_block(
@@ -1129,17 +1539,21 @@ impl App {
         ) else {
             return;
         };
-        let broken_kind = state.world.block(hit.0, hit.1, hit.2);
-        if state.world.edit_block(&state.gl, hit.0, hit.1, hit.2, AIR) {
-            println!("Broke block: {} {} {}", hit.0, hit.1, hit.2);
-            if self.mode == GameMode::Survival && !self.inventory.add_block(broken_kind) {
-                println!("Inventory full; block not collected");
-            }
-        }
+        let kind = state.world.block(hit.0, hit.1, hit.2);
+        self.finish_break(hit, kind);
     }
 
-    /// Right click: place the selected hotbar block on the outside of the face pointed at.
+    /// Right click: place the selected block, or eat the selected apple in Survival.
     fn place_selected(&mut self) {
+        if self.mode == GameMode::Survival
+            && self
+                .inventory
+                .hotbar(self.hotbar)
+                .is_some_and(|stack| stack.kind == APPLE)
+        {
+            self.eat_selected();
+            return;
+        }
         if self.mode == GameMode::Survival
             && self
                 .inventory
@@ -1188,6 +1602,132 @@ impl App {
         }
     }
 
+    /// Right click while holding an apple: restore hunger and eat one apple.
+    fn eat_selected(&mut self) {
+        let Some(stack) = self.inventory.hotbar(self.hotbar) else {
+            return;
+        };
+        if stack.kind != APPLE {
+            return;
+        }
+        if self.survival.eat(APPLE_HUNGER) {
+            self.inventory.take_from_hotbar(self.hotbar);
+            println!("Ate APPLE. Hunger {}/{}", self.survival.hunger, MAX_HUNGER);
+        } else {
+            println!("Hunger is full");
+        }
+    }
+
+    /// Apply damage from any Survival source and show the death screen if health reaches zero.
+    fn damage_player(&mut self, amount: i32, reason: DamageReason) {
+        if self.mode != GameMode::Survival || self.dead || amount <= 0 {
+            return;
+        }
+        let died = self.survival.apply_damage(amount, reason);
+        self.survival.add_exhaustion(amount as f32 * 0.1);
+        println!(
+            "Hurt: {} damage ({}) | Health {}/{}",
+            amount,
+            reason.name(),
+            self.survival.health,
+            MAX_HEALTH
+        );
+        if died {
+            self.die(reason);
+        }
+    }
+
+    /// Enter the You Died state: release the mouse, lose the inventory and stop player physics.
+    fn die(&mut self, reason: DamageReason) {
+        if self.dead {
+            return;
+        }
+        self.dead = true;
+        self.survival.death_reason = reason;
+        self.keys.clear();
+        self.left_pressed = false;
+        self.mining = None;
+        self.inventory_open = false;
+        self.paused = false;
+        self.settings_open = false;
+        self.show_help = false;
+        self.fly = false;
+        self.velocity_y = 0.0;
+        self.on_ground = false;
+        self.inventory.clear();
+        self.release_cursor();
+        println!("You died: {}", reason.death_message());
+    }
+
+    /// Respawn with full health/hunger/air at the world spawn; the old inventory was lost.
+    fn respawn(&mut self) {
+        if !self.dead {
+            return;
+        }
+        self.dead = false;
+        self.survival.reset();
+        self.fall_distance = 0.0;
+        self.mining = None;
+        self.velocity_y = 0.0;
+        self.on_ground = false;
+        self.fly = false;
+        self.keys.clear();
+        self.left_pressed = false;
+        self.hotbar = 0;
+        if self.spawn_point == Vec3::ZERO {
+            self.camera = Camera::new();
+            self.spawn_placed = false;
+        } else {
+            self.camera.position = self.spawn_point;
+            self.camera.yaw = 0.0;
+            self.camera.pitch = -0.10;
+        }
+        self.grab_cursor();
+        println!("Respawned at world spawn");
+    }
+
+    /// Click handling for the two buttons on the death screen.
+    fn run_death_action(&mut self, action: DeathAction, event_loop: &ActiveEventLoop) {
+        match action {
+            DeathAction::Respawn => self.respawn(),
+            DeathAction::Quit => {
+                self.release_cursor();
+                event_loop.exit();
+            }
+        }
+    }
+
+    /// Survival upkeep: hunger, oxygen, drowning, starvation and natural regeneration.
+    fn update_survival(&mut self, dt: f32) {
+        if self.mode != GameMode::Survival || self.dead {
+            return;
+        }
+        let underwater = self.state.as_ref().is_some_and(|state| {
+            let eye = self.camera.eye();
+            state.world.block(
+                eye.x.floor() as i32,
+                eye.y.floor() as i32,
+                eye.z.floor() as i32,
+            ) == WATER
+        });
+        let had_air = self.survival.air > 0.0;
+        let event = self.survival.tick(dt, underwater);
+        if had_air && self.survival.air <= 0.0 {
+            println!("Air supply ran out!");
+        }
+        if let Some(reason) = event {
+            println!(
+                "Hurt: {} (health {}/{})",
+                reason.name(),
+                self.survival.health,
+                MAX_HEALTH
+            );
+            if self.survival.health <= 0 {
+                self.die(reason);
+            }
+        }
+    }
+
     /// Middle click: copy the type of the block pointed at into the hotbar.
     fn pick_target(&mut self) {
         let Some(state) = &self.state else {
@@ -1208,8 +1748,9 @@ impl App {
         }
     }
 
-    /// First-person movement: WASD walks horizontally, Space jumps (or flies up),
-    /// Shift sprints (or flies down), F toggles flying.
+    /// First-person movement: WASD walks horizontally, Space jumps / swims up, Shift sprints.
+    /// In water the player paddles slowly; on land gravity and falling are simulated and
+    /// large falls hurt in Survival. F (Creative only) toggles flying.
     fn update_player(&mut self, dt: f32) {
         let Some(state) = self.state.as_ref() else {
             return;
@@ -1233,6 +1774,7 @@ impl App {
                 self.velocity_y = 0.0;
             }
             self.spawn_placed = true;
+            self.spawn_point = self.camera.position;
         }
 
         // If we still ended up inside a block (e.g. a tree grew at the spawn), slowly push up out of it.
@@ -1260,15 +1802,16 @@ impl App {
             wish -= right;
         }
 
-        let sprint =
+        let shift_down =
             self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
         let jumping = self.keys.contains(&KeyCode::Space);
 
         if self.fly {
+            // Flight is only reachable in Creative (toggle_fly blocks it in Survival).
             if jumping {
                 wish += Vec3::Y;
             }
-            if sprint {
+            if shift_down {
                 wish -= Vec3::Y;
             }
             if wish.length_squared() > 0.0 {
@@ -1277,8 +1820,27 @@ impl App {
             return;
         }
 
+        let can_sprint = self.mode != GameMode::Survival || self.survival.hunger > 6;
+        let sprint = shift_down && can_sprint;
+
+        // Water covers the feet or the eyes: swim with reduced gravity and slower horizontal speed.
+        let eye = self.camera.eye();
+        let feet_block = world.block(
+            self.camera.position.x.floor() as i32,
+            (self.camera.position.y + 0.1).floor() as i32,
+            self.camera.position.z.floor() as i32,
+        );
+        let head_block = world.block(
+            eye.x.floor() as i32,
+            eye.y.floor() as i32,
+            eye.z.floor() as i32,
+        );
+        let in_water = feet_block == WATER || head_block == WATER;
+
         // Horizontal movement: handle each axis separately so a wall only blocks that one axis.
+        let before_horizontal = self.camera.position;
         let speed = if sprint { SPRINT_SPEED } else { WALK_SPEED };
+        let speed = if in_water { speed * 0.6 } else { speed };
         if wish.length_squared() > 0.0 {
             let delta = wish.normalize() * speed * dt;
             let mut pos = self.camera.position;
@@ -1292,31 +1854,104 @@ impl App {
             }
             self.camera.position = pos;
         }
-
-        // Jumping + gravity.
-        if self.on_ground && jumping {
-            self.velocity_y = JUMP_SPEED;
-            self.on_ground = false;
+        if self.mode == GameMode::Survival {
+            let after = self.camera.position;
+            let moved = Vec3::new(
+                after.x - before_horizontal.x,
+                0.0,
+                after.z - before_horizontal.z,
+            )
+            .length();
+            if moved > 0.0 {
+                self.survival
+                    .add_exhaustion(moved * if sprint { 0.06 } else { 0.005 });
+            }
         }
-        self.velocity_y = (self.velocity_y - GRAVITY * dt).max(-MAX_FALL);
-        let dy = self.velocity_y * dt;
-        let mut pos = self.camera.position;
-        pos.y += dy;
-        if player_collides(world, pos) {
-            // Hit ground/ceiling: revert to the old position and zero vertical velocity.
-            pos.y = self.camera.position.y;
-            if self.velocity_y < 0.0 {
+
+        let was_on_ground = self.on_ground;
+        let mut landed = false;
+
+        if in_water {
+            // Swimming: Space paddles up, the water slows sinking and breaks any fall.
+            if jumping {
+                self.velocity_y = (self.velocity_y + GRAVITY * 0.85 * dt).min(3.4);
+            }
+            self.velocity_y = (self.velocity_y - GRAVITY * 0.18 * dt).max(-4.0);
+            let dy = self.velocity_y * dt;
+            let mut pos = self.camera.position;
+            pos.y += dy;
+            if player_collides(world, pos) {
+                pos.y = self.camera.position.y;
+                self.velocity_y = 0.0;
+            }
+            self.camera.position = pos;
+            self.on_ground = false;
+            self.fall_distance = 0.0;
+            if self.velocity_y <= 0.0 && player_collides(world, pos + Vec3::new(0.0, -0.05, 0.0)) {
                 self.on_ground = true;
             }
-            self.velocity_y = 0.0;
         } else {
-            self.on_ground = false;
-        }
-        self.camera.position = pos;
+            // Jumping + gravity on land.
+            if self.on_ground && jumping {
+                self.velocity_y = JUMP_SPEED;
+                self.on_ground = false;
+                self.fall_distance = 0.0;
+                if self.mode == GameMode::Survival {
+                    self.survival
+                        .add_exhaustion(if sprint { 0.15 } else { 0.05 });
+                }
+            }
+            self.velocity_y = (self.velocity_y - GRAVITY * dt).max(-MAX_FALL);
+            let dy = self.velocity_y * dt;
+            let mut pos = self.camera.position;
+            pos.y += dy;
+            if !was_on_ground && self.velocity_y < 0.0 {
+                self.fall_distance += -dy;
+            }
+            if player_collides(world, pos) {
+                // Hit ground/ceiling: revert to the old position and zero vertical velocity.
+                pos.y = self.camera.position.y;
+                if self.velocity_y < 0.0 {
+                    if !was_on_ground {
+                        landed = true;
+                    }
+                    self.on_ground = true;
+                }
+                self.velocity_y = 0.0;
+            } else {
+                self.on_ground = false;
+            }
+            self.camera.position = pos;
 
-        // When not moving, probe just below the feet so standing on a block isn't mistaken for being airborne.
-        if !self.on_ground && self.velocity_y <= 0.0 {
-            self.on_ground = player_collides(world, pos + Vec3::new(0.0, -0.05, 0.0));
+            // When not moving, probe just below the feet so standing on a block isn't mistaken for being airborne.
+            if !self.on_ground && self.velocity_y <= 0.0 {
+                if player_collides(world, pos + Vec3::new(0.0, -0.05, 0.0)) {
+                    if !was_on_ground {
+                        landed = true;
+                    }
+                    self.on_ground = true;
+                }
+            }
+        }
+
+        let mut fall_damage_amount = 0;
+        if landed {
+            fall_damage_amount = fall_damage(self.fall_distance);
+            self.fall_distance = 0.0;
+            let pos = self.camera.position;
+            // Landing in water (even one block deep) is always safe.
+            let feet = world.block(
+                pos.x.floor() as i32,
+                (pos.y + 0.1).floor() as i32,
+                pos.z.floor() as i32,
+            );
+            if feet == WATER {
+                fall_damage_amount = 0;
+            }
+        }
+
+        if fall_damage_amount > 0 && self.mode == GameMode::Survival {
+            self.damage_player(fall_damage_amount, DamageReason::Fall);
         }
     }
 
@@ -1413,11 +2048,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.keys.clear();
+                self.left_pressed = false;
+                self.mining = None;
                 // When focus is lost the system releases the mouse grab by itself.
                 self.grabbed = false;
             }
             WindowEvent::Focused(true) => {
-                if !self.grabbed && !self.paused && !self.inventory_open {
+                if !self.grabbed && !self.paused && !self.inventory_open && !self.dead {
                     self.grab_cursor();
                 }
             }
@@ -1425,6 +2062,12 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if event.state == ElementState::Pressed {
                         if event.repeat {
+                            return;
+                        }
+                        if self.dead {
+                            if code == KeyCode::Enter || code == KeyCode::Space {
+                                self.respawn();
+                            }
                             return;
                         }
                         // Esc: close the menu when paused, open it while in game (in benchmark the upper branch exits directly).
@@ -1534,8 +2177,10 @@ impl ApplicationHandler for App {
                 if self.bench.is_some() {
                     // Benchmark keeps a fixed view so two runs compare the same image.
                     self.camera = Camera::new();
-                } else if !self.paused && !self.inventory_open {
+                } else if !self.paused && !self.inventory_open && !self.dead {
                     self.update_player(dt);
+                    self.update_survival(dt);
+                    self.update_mining(dt);
                 }
 
                 // FPS stats: average over 0.5 second intervals.
@@ -1596,6 +2241,14 @@ impl ApplicationHandler for App {
                 button,
                 ..
             } => {
+                if self.dead {
+                    if button == MouseButton::Left {
+                        if let Some(action) = self.death_action_at() {
+                            self.run_death_action(action, event_loop);
+                        }
+                    }
+                    return;
+                }
                 if self.inventory_open {
                     if button == MouseButton::Left {
                         self.inventory_click();
@@ -1621,7 +2274,8 @@ impl ApplicationHandler for App {
                                 .is_some_and(|window| window.has_focus())
                         {
                             self.grab_cursor();
-                        } else if self.grabbed {
+                        } else if self.grabbed && self.mode == GameMode::Creative {
+                            // Creative breaks blocks instantly; Survival mines while the button is held.
                             self.break_target();
                         }
                     }
@@ -1644,9 +2298,10 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 self.left_pressed = false;
+                self.mining = None;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.bench.is_some() || self.paused || self.inventory_open {
+                if self.bench.is_some() || self.paused || self.inventory_open || self.dead {
                     return;
                 }
                 let y = match delta {
@@ -1696,5 +2351,82 @@ impl ApplicationHandler for App {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survival_eating_uses_the_held_apple_only_when_hungry() {
+        let mut app = App::new(true, None);
+        assert!(app.inventory.swap_with_hotbar(9, 0));
+        assert_eq!(app.inventory.hotbar(0).unwrap().kind, APPLE);
+        let apples = app.inventory.hotbar(0).unwrap().count;
+
+        // At full hunger the apple must not be consumed.
+        app.eat_selected();
+        assert_eq!(app.survival.hunger, MAX_HUNGER);
+        assert_eq!(app.inventory.hotbar(0).unwrap().count, apples);
+
+        app.survival.hunger = 16;
+        app.eat_selected();
+        assert_eq!(app.survival.hunger, 20);
+        assert_eq!(app.inventory.hotbar(0).unwrap().count, apples - 1);
+
+        // Eating while hungry keeps restoring hunger until the stack is empty.
+        app.survival.hunger = 0;
+        for expected_hunger in [4, 8, 12, 16] {
+            app.eat_selected();
+            assert_eq!(app.survival.hunger, expected_hunger);
+        }
+        if apples == 5 {
+            assert!(app.inventory.hotbar(0).is_none());
+        }
+    }
+
+    #[test]
+    fn starvation_kills_clears_the_inventory_and_respawn_restores_the_player() {
+        let mut app = App::new(true, None);
+        app.survival.hunger = 0;
+        app.survival.health = 1;
+        app.update_survival(4.0);
+        assert!(app.dead);
+        assert_eq!(app.survival.death_reason, DamageReason::Starve);
+        assert_eq!(app.survival.health, 0);
+        assert!(app.inventory.hotbar(0).is_none());
+        assert!(app.inventory.backpack(9).is_none());
+
+        app.respawn();
+        assert!(!app.dead);
+        assert_eq!(app.survival.health, MAX_HEALTH);
+        assert_eq!(app.survival.hunger, MAX_HUNGER);
+        assert_eq!(app.survival.air, MAX_AIR);
+    }
+
+    #[test]
+    fn only_creative_can_fly_and_survival_takes_fall_damage() {
+        let mut app = App::new(true, None);
+        app.toggle_fly();
+        assert!(!app.fly);
+        app.damage_player(5, DamageReason::Fall);
+        assert_eq!(app.survival.health, 15);
+
+        app.set_game_mode(GameMode::Creative);
+        app.toggle_fly();
+        assert!(app.fly);
+        app.set_game_mode(GameMode::Survival);
+        assert!(!app.fly);
+    }
+
+    #[test]
+    fn block_break_times_follow_hardness_and_stone_drops_cobblestone() {
+        assert!(block_break_time(STONE) > block_break_time(WOOD));
+        assert!(block_break_time(WOOD) > block_break_time(DIRT));
+        assert!(block_break_time(DIRT) > block_break_time(SNOW));
+        assert_eq!(block_drop(GRASS), DIRT);
+        assert_eq!(block_drop(STONE), COBBLESTONE);
+        assert_eq!(block_drop(LEAVES), LEAVES);
     }
 }

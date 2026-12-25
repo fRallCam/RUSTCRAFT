@@ -2,6 +2,7 @@
 
 use std::error::Error;
 
+use crate::player::{HOTBAR_BLOCKS, HOTBAR_NAMES};
 use crate::world::{COBBLESTONE, DIRT, GRASS, LEAVES, PLANKS, SAND, SNOW, STONE, WOOD};
 
 /// Number of slots in the always-visible hotbar.
@@ -15,8 +16,11 @@ pub(crate) const TOTAL_SLOTS: usize = HOTBAR_SLOTS + BACKPACK_SLOTS;
 /// Maximum number of items in one stack.
 pub(crate) const STACK_LIMIT: u16 = 64;
 
-/// The two game modes. Only the mode switch and the inventory presentation exist so far;
-/// the full survival rules are intentionally not implemented yet.
+/// Food item id. Block ids end at 10, so this cannot collide with a block.
+pub(crate) const APPLE: u8 = 16;
+
+/// The two game modes. Survival uses health, hunger, air, mining time and item counts;
+/// Creative has unlimited blocks and flight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GameMode {
     Survival,
@@ -51,7 +55,7 @@ pub(crate) struct Inventory {
 }
 
 impl Inventory {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             slots: [None; TOTAL_SLOTS],
         }
@@ -84,7 +88,26 @@ impl Inventory {
                 count: backpack_counts[i],
             });
         }
+        // A small starter food stack so the survival loop can be tried right away.
+        inv.slots[HOTBAR_SLOTS + 9] = Some(ItemStack {
+            kind: APPLE,
+            count: 5,
+        });
         inv
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.slots = [None; TOTAL_SLOTS];
+    }
+
+    /// Swap a backpack slot with a hotbar slot (clicking a backpack stack moves it there).
+    pub(crate) fn swap_with_hotbar(&mut self, backpack_index: usize, hotbar_index: usize) -> bool {
+        let backpack_slot = HOTBAR_SLOTS + backpack_index;
+        if backpack_index >= BACKPACK_SLOTS || hotbar_index >= HOTBAR_SLOTS {
+            return false;
+        }
+        self.slots.swap(backpack_slot, hotbar_index);
+        true
     }
 
     pub(crate) fn hotbar(&self, index: usize) -> Option<ItemStack> {
@@ -141,8 +164,8 @@ pub(crate) struct BlockIcon {
     pub(crate) tint: [f32; 3],
 }
 
-/// Icon order matches `HOTBAR_BLOCKS`.
-pub(crate) const BLOCK_ICONS: [BlockIcon; 9] = [
+/// Icon order matches `HOTBAR_BLOCKS`, followed by the apple food icon.
+pub(crate) const BLOCK_ICONS: [BlockIcon; 10] = [
     BlockIcon {
         png: include_bytes!("../../block/grass_block_side.png"),
         tint: [1.0, 1.0, 1.0],
@@ -179,7 +202,30 @@ pub(crate) const BLOCK_ICONS: [BlockIcon; 9] = [
         png: include_bytes!("../../block/oak_planks.png"),
         tint: [1.0, 0.97, 0.92],
     },
+    BlockIcon {
+        png: include_bytes!("../assets/apple.png"),
+        tint: [1.0, 1.0, 1.0],
+    },
 ];
+
+/// Name shown for any item kind (block or food).
+pub(crate) fn item_name(kind: u8) -> &'static str {
+    if kind == APPLE {
+        return "APPLE";
+    }
+    HOTBAR_BLOCKS
+        .iter()
+        .position(|&block| block == kind)
+        .map_or("ITEM", |index| HOTBAR_NAMES[index])
+}
+
+/// Index into the HUD icon atlas for any item kind.
+pub(crate) fn item_icon(kind: u8) -> Option<usize> {
+    if kind == APPLE {
+        return Some(9);
+    }
+    HOTBAR_BLOCKS.iter().position(|&block| block == kind)
+}
 
 /// Decode a block texture PNG into 16x16 RGBA pixels, applying its tint.
 pub(crate) fn decode_block_icon(icon: &BlockIcon) -> Result<Vec<u8>, Box<dyn Error>> {
@@ -232,7 +278,8 @@ mod tests {
             assert!(inv.hotbar(i).is_some(), "hotbar slot {i} is empty");
             assert!(inv.backpack(i).is_some(), "backpack slot {i} is empty");
         }
-        assert!(inv.backpack(HOTBAR_SLOTS).is_none());
+        assert_eq!(inv.backpack(9).map(|stack| stack.kind), Some(APPLE));
+        assert!(inv.backpack(10).is_none());
     }
 
     #[test]
@@ -268,6 +315,26 @@ mod tests {
         assert!(inv.take_from_hotbar(0));
         assert!(inv.hotbar(0).is_none());
         assert!(!inv.take_from_hotbar(0));
+    }
+
+    #[test]
+    fn apple_is_an_item_with_its_own_icon_and_can_be_swapped_into_the_hotbar() {
+        let mut inv = Inventory::starter();
+        assert_eq!(item_name(APPLE), "APPLE");
+        assert_eq!(item_icon(APPLE), Some(9));
+        assert_eq!(item_icon(STONE), Some(2));
+        assert!(inv.swap_with_hotbar(9, 0));
+        assert_eq!(inv.hotbar(0).map(|stack| stack.kind), Some(APPLE));
+        assert_eq!(inv.backpack(9).map(|stack| stack.kind), Some(GRASS));
+    }
+
+    #[test]
+    fn clearing_removes_every_item() {
+        let mut inv = Inventory::starter();
+        inv.clear();
+        assert!(inv.hotbar(0).is_none());
+        assert!(inv.backpack(0).is_none());
+        assert!(inv.backpack(9).is_none());
     }
 
     #[test]
