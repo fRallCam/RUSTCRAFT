@@ -10,6 +10,7 @@ This is a Rust rewrite of Minecraft; not everything is implemented yet.
 
 - Infinite procedural voxel world streamed in 16 x 16 x 312 chunks around the player
 - Seven biomes: Ocean, Beach, Plains, Forest, Desert, Snowy, Mountain; lakes, beaches, snow caps and blocky trees
+- Textured terrain using the provided 16x16 block sprites: grass top/side, log top/side, alpha-cutout leaves and tinted water
 - Seeded terrain: use a fixed seed for a repeatable world or roll a new one at any time
 - First-person movement with gravity, jumping, sprinting, swimming and a fly mode
 - Survival and Creative modes with an inventory screen: a 9-slot textured hotbar, a 3 x 9 backpack, item counts and unlimited Creative blocks

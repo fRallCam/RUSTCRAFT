@@ -19,31 +19,42 @@ use crate::world::{CHUNK_X, CHUNK_Y, CHUNK_Z, ChunkMesh, World};
 const VERTEX_SHADER_SRC: &str = r#"#version 330 core
 layout (location = 0) in vec3 a_pos;
 layout (location = 1) in vec3 a_color;
+layout (location = 2) in vec2 a_uv;
 
 uniform mat4 u_view_proj;
 uniform vec3 u_camera_pos;
 uniform vec2 u_fog;
 
 out vec3 v_color;
-
-const vec3 SKY = vec3(0.55, 0.72, 0.92);
+out vec2 v_uv;
+out float v_fog;
 
 void main() {
     gl_Position = u_view_proj * vec4(a_pos, 1.0);
-    // Fog is evaluated per vertex instead of per pixel: one smoothstep per triangle vertex
-    // rather than one per screen fragment. Block faces are small, so the gradient stays smooth.
-    float fog = smoothstep(u_fog.x, u_fog.y, length(a_pos - u_camera_pos));
-    v_color = mix(a_color, SKY, fog);
+    // The expensive smoothstep stays per vertex; the fragment shader only mixes in the sky.
+    v_fog = smoothstep(u_fog.x, u_fog.y, length(a_pos - u_camera_pos));
+    v_color = a_color;
+    v_uv = a_uv;
 }
 "#;
 
 const FRAGMENT_SHADER_SRC: &str = r#"#version 330 core
 in vec3 v_color;
+in vec2 v_uv;
+in float v_fog;
+
+uniform sampler2D u_atlas;
 
 out vec4 frag_color;
 
+const vec3 SKY = vec3(0.55, 0.72, 0.92);
+
 void main() {
-    frag_color = vec4(v_color, 1.0);
+    vec4 texel = texture(u_atlas, v_uv);
+    // Cutout alpha: the holes in oak_leaves let the next leaf face show through.
+    if (texel.a < 0.5) discard;
+    vec3 color = texel.rgb * v_color;
+    frag_color = vec4(mix(color, SKY, v_fog), 1.0);
 }
 "#;
 
@@ -95,9 +106,11 @@ pub(crate) struct GlState {
     u_view_proj: Option<glow::UniformLocation>,
     u_camera_pos: Option<glow::UniformLocation>,
     u_fog: Option<glow::UniformLocation>,
+    u_atlas: Option<glow::UniformLocation>,
     /// Graphics card model string shown in F3 debug info.
     pub(crate) renderer: String,
     hud: Hud,
+    terrain_texture: glow::Texture,
     pub(crate) world: World,
     surface: Surface<WindowSurface>,
     context: PossiblyCurrentContext,
@@ -172,8 +185,10 @@ impl GlState {
         let u_view_proj = unsafe { gl.get_uniform_location(program, "u_view_proj") };
         let u_camera_pos = unsafe { gl.get_uniform_location(program, "u_camera_pos") };
         let u_fog = unsafe { gl.get_uniform_location(program, "u_fog") };
+        let u_atlas = unsafe { gl.get_uniform_location(program, "u_atlas") };
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
         let hud = create_hud(&gl)?;
+        let terrain_texture = crate::textures::create_terrain_texture(&gl)?;
 
         Ok(Self {
             gl,
@@ -181,8 +196,10 @@ impl GlState {
             u_view_proj,
             u_camera_pos,
             u_fog,
+            u_atlas,
             renderer,
             hud,
+            terrain_texture,
             world: World::new(),
             surface,
             context,
@@ -235,6 +252,9 @@ impl GlState {
             );
             gl.uniform_3_f32(self.u_camera_pos.as_ref(), eye.x, eye.y, eye.z);
             gl.uniform_2_f32(self.u_fog.as_ref(), fog_start, fog_end);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.terrain_texture));
+            gl.uniform_1_i32(self.u_atlas.as_ref(), 0);
             // Gather the visible chunks first so they can be drawn front to back. Nearer chunks
             // fill the depth buffer first, letting the early depth test reject hidden fragments
             // of chunks farther away instead of shading the whole scene and overwriting it.
@@ -260,6 +280,7 @@ impl GlState {
                 gl.bind_vertex_array(Some(mesh.vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, mesh.vertex_count);
             }
+            gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_vertex_array(None);
         }
         stats

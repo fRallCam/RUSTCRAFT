@@ -6,6 +6,7 @@ mod player;
 mod renderer;
 mod settings;
 mod terrain;
+mod textures;
 mod ui;
 mod world;
 

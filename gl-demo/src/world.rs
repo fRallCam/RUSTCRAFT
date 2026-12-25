@@ -6,6 +6,7 @@ use glam::Vec3;
 use glow::HasContext;
 
 use crate::terrain::{Biome, column, hash_noise};
+use crate::textures;
 
 // Chunk size: 16 x 16 x 312, with each block 1 metre across.
 pub(crate) const CHUNK_X: usize = 16;
@@ -102,6 +103,20 @@ const FACES: [([i32; 3], f32, [[f32; 3]; 4]); 6] = [
             [-0.5, -0.5, 0.5],
         ],
     ),
+];
+
+/// Texture coordinates for the four corners of each face, in the same order as FACES.
+/// V grows downward in the atlas. Side faces are upright: the top of the texture is at the top
+/// of the block, which keeps the grass strip and log bark the right way up.
+const SIDE_FACE_UVS: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+const TOP_FACE_UVS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+const FACE_UVS: [[[f32; 2]; 4]; 6] = [
+    SIDE_FACE_UVS,
+    SIDE_FACE_UVS,
+    SIDE_FACE_UVS,
+    SIDE_FACE_UVS,
+    TOP_FACE_UVS,
+    SIDE_FACE_UVS,
 ];
 
 /// Block data for one chunk. Index layout: y * 256 + z * 16 + x.
@@ -260,40 +275,6 @@ fn block_shade(x: i32, y: i32, z: i32) -> f32 {
     h = h.wrapping_mul(1274126177);
     h ^= h >> 16;
     0.94 + (h % 12) as f32 * 0.01
-}
-
-pub(crate) fn block_face_color(kind: u8, normal_y: i32) -> [f32; 3] {
-    match kind {
-        STONE => [0.52, 0.53, 0.55],
-        DIRT => [0.46, 0.34, 0.25],
-        GRASS => {
-            if normal_y > 0 {
-                [0.32, 0.62, 0.27]
-            } else {
-                [0.42, 0.33, 0.23]
-            }
-        }
-        WATER => {
-            if normal_y > 0 {
-                [0.24, 0.47, 0.78]
-            } else {
-                [0.18, 0.38, 0.66]
-            }
-        }
-        SAND => [0.85, 0.78, 0.55],
-        SNOW => [0.92, 0.94, 0.97],
-        WOOD => [0.42, 0.30, 0.20],
-        COBBLESTONE => [0.47, 0.48, 0.50],
-        PLANKS => [0.64, 0.51, 0.33],
-        LEAVES => {
-            if normal_y > 0 {
-                [0.25, 0.55, 0.22]
-            } else {
-                [0.18, 0.44, 0.16]
-            }
-        }
-        _ => [1.0, 0.0, 1.0],
-    }
 }
 
 /// VAO/VBO used to render one chunk.
@@ -508,13 +489,15 @@ impl World {
     }
 }
 
-/// A packed chunk vertex: 12 bytes of position followed by a normalized RGBA color.
-/// The alpha byte is not used by the shader, but keeps each vertex 16 bytes and naturally aligned.
+/// A packed chunk vertex: position, normalized RGBA shade and normalized UV into the terrain atlas.
+/// The alpha byte is unused, and the UV pair is stored as two normalized u16 values so the
+/// complete vertex stays 20 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ChunkVertex {
     position: [f32; 3],
     color: [u8; 4],
+    uv: [u16; 2],
 }
 
 /// The 3x3 chunk neighbourhood around the chunk being meshed, looked up once per mesh build.
@@ -608,22 +591,26 @@ fn build_chunk_vertices(world: &World, cx: i32, cz: i32) -> Vec<ChunkVertex> {
                 let wx = base_x + x;
                 let wz = base_z + z;
                 let mut block_shade_cache: Option<f32> = None;
-                for (normal, brightness, corners) in &FACES {
-                    if neighbors.get(x + normal[0], y + normal[1], z + normal[2]) != AIR {
+                for (face_index, (normal, brightness, corners)) in FACES.iter().enumerate() {
+                    let neighbour = neighbors.get(x + normal[0], y + normal[1], z + normal[2]);
+                    // Solid neighbours hide a face. Leaves are alpha-cutout, so keep the faces
+                    // between adjacent leaf blocks as well: without them, a hole in an outer
+                    // leaf face would reveal empty sky and the canopy would look hollow.
+                    if neighbour != AIR && !(kind == LEAVES && neighbour == LEAVES) {
                         continue;
                     }
-                    let base = block_face_color(kind, normal[1]);
                     // Every visible face of the same block shares one shade value.
                     let shade = brightness
                         * *block_shade_cache.get_or_insert_with(|| block_shade(wx, y, wz));
-                    let color = [
-                        (base[0] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
-                        (base[1] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
-                        (base[2] * shade * 255.0).round().clamp(0.0, 255.0) as u8,
-                        255,
-                    ];
+                    let shade_byte = (shade * 255.0).round().clamp(0.0, 255.0) as u8;
+                    let color = [shade_byte, shade_byte, shade_byte, 255];
+                    let tile = textures::block_face_tile(kind, normal[1]);
+                    let [u0, v0, u1, v1] = textures::tile_uv_rect(tile);
                     for idx in [0usize, 1, 2, 0, 2, 3] {
                         let corner = &corners[idx];
+                        let local_uv = FACE_UVS[face_index][idx];
+                        let u = u0 + (u1 - u0) * local_uv[0];
+                        let v = v0 + (v1 - v0) * local_uv[1];
                         data.push(ChunkVertex {
                             position: [
                                 wx as f32 + corner[0] + 0.5,
@@ -631,6 +618,10 @@ fn build_chunk_vertices(world: &World, cx: i32, cz: i32) -> Vec<ChunkVertex> {
                                 wz as f32 + corner[2] + 0.5,
                             ],
                             color,
+                            uv: [
+                                (u * 65535.0).round().clamp(0.0, 65535.0) as u16,
+                                (v * 65535.0).round().clamp(0.0, 65535.0) as u16,
+                            ],
                         });
                     }
                 }
@@ -640,7 +631,8 @@ fn build_chunk_vertices(world: &World, cx: i32, cz: i32) -> Vec<ChunkVertex> {
     data
 }
 
-/// Build one chunk's GPU mesh. Vertices are 16 bytes each: float position, normalized byte color.
+/// Build one chunk's GPU mesh. Vertices are 20 bytes each: float position, normalized byte
+/// shade, and a normalized u16 UV pair into the terrain atlas.
 fn create_chunk_mesh(
     gl: &glow::Context,
     world: &World,
@@ -664,11 +656,14 @@ fn create_chunk_mesh(
 
         let stride = std::mem::size_of::<ChunkVertex>() as i32;
         let color_offset = std::mem::offset_of!(ChunkVertex, color) as i32;
+        let uv_offset = std::mem::offset_of!(ChunkVertex, uv) as i32;
 
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
         gl.enable_vertex_attrib_array(1);
         gl.vertex_attrib_pointer_f32(1, 3, glow::UNSIGNED_BYTE, true, stride, color_offset);
+        gl.enable_vertex_attrib_array(2);
+        gl.vertex_attrib_pointer_f32(2, 2, glow::UNSIGNED_SHORT, true, stride, uv_offset);
 
         gl.bind_vertex_array(None);
         gl.bind_buffer(glow::ARRAY_BUFFER, None);
